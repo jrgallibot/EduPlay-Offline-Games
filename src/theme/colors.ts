@@ -22,6 +22,7 @@ export const COLORS = {
   orange: '#C64B00',
   amberLight: '#FFF8E1',
   gold: '#FFD54F',
+  accentGold: '#FFD54F',
 
   // Purple (white text on #6A1B9A = 8.69:1)
   purpleDark: '#4A148C',

@@ -403,6 +403,26 @@ const ParentDashboard: React.FC<Props> = ({ navigation }) => {
             <View style={styles.section}>
               <Text style={styles.sectionTitle}>⚙️ Parent Controls & Security</Text>
 
+              <TouchableOpacity
+                style={[
+                  styles.settingButton,
+                  {
+                    backgroundColor: '#0F3D20',
+                    borderColor: COLORS.accentGold,
+                    borderWidth: 1.5,
+                  },
+                ]}
+                onPress={() => navigation.navigate('VideoStudio', { verified: true })}
+                accessibilityRole="button"
+              >
+                <Text style={[styles.settingText, { color: COLORS.accentGold }]}>
+                  🎬 AI Video Studio — Walkthrough Generator
+                </Text>
+                <Text style={[styles.settingSubtext, { color: '#C8E6C9' }]}>
+                  Auto-analyze EduPlay Offline, capture screens, synthesize narration & render HD MP4 tutorials
+                </Text>
+              </TouchableOpacity>
+
               <TouchableOpacity style={styles.settingButton} onPress={openProfileEditor} accessibilityRole="button">
                 <Text style={styles.settingText}>✏️ Edit Child Profile</Text>
                 <Text style={styles.settingSubtext}>

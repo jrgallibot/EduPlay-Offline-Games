@@ -317,6 +317,7 @@ const HomeScreen: React.FC<Props> = ({ navigation }) => {
   const [showSetupModal, setShowSetupModal] = useState(false);
   const [pendingRoute, setPendingRoute] = useState<keyof RootStackParamList>('GameSelect');
   const [showParentGate, setShowParentGate] = useState(false);
+  const [parentGateTarget, setParentGateTarget] = useState<'ParentDashboard' | 'VideoStudio'>('ParentDashboard');
   const [showApkGuideModal, setShowApkGuideModal] = useState(false);
   const [showPwaGuideModal, setShowPwaGuideModal] = useState(false);
   const [downloadToast, setDownloadToast] = useState<string | null>(null);
@@ -913,11 +914,25 @@ const HomeScreen: React.FC<Props> = ({ navigation }) => {
               </TouchableOpacity>
               <Text style={styles.legalDot}>•</Text>
               <TouchableOpacity
-                onPress={() => setShowParentGate(true)}
+                onPress={() => {
+                  setParentGateTarget('ParentDashboard');
+                  setShowParentGate(true);
+                }}
                 accessibilityRole="button"
                 style={styles.legalLinkTouch}
               >
                 <Text style={styles.legalLinkText}>Parent Dashboard</Text>
+              </TouchableOpacity>
+              <Text style={styles.legalDot}>•</Text>
+              <TouchableOpacity
+                onPress={() => {
+                  setParentGateTarget('VideoStudio');
+                  setShowParentGate(true);
+                }}
+                accessibilityRole="button"
+                style={styles.legalLinkTouch}
+              >
+                <Text style={styles.legalLinkText}>🎬 AI Video Studio</Text>
               </TouchableOpacity>
             </View>
 
@@ -1095,12 +1110,24 @@ const HomeScreen: React.FC<Props> = ({ navigation }) => {
 
       <ParentGateModal
         visible={showParentGate}
-        title="Parent Dashboard Access"
+        title={
+          parentGateTarget === 'VideoStudio'
+            ? 'AI Video Studio Access'
+            : 'Parent Dashboard Access'
+        }
         onSuccess={() => {
           setShowParentGate(false);
-          navigation.navigate('ParentDashboard');
+          if (parentGateTarget === 'VideoStudio') {
+            navigation.navigate('VideoStudio', { verified: true });
+          } else {
+            navigation.navigate('ParentDashboard');
+          }
+          setParentGateTarget('ParentDashboard');
         }}
-        onCancel={() => setShowParentGate(false)}
+        onCancel={() => {
+          setShowParentGate(false);
+          setParentGateTarget('ParentDashboard');
+        }}
       />
     </SafeAreaView>
   );

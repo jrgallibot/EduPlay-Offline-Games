@@ -4,6 +4,7 @@ import { createStackNavigator } from '@react-navigation/stack';
 import HomeScreen from '../screens/HomeScreen';
 import GameSelectScreen from '../screens/GameSelectScreen';
 import ParentDashboard from '../screens/ParentDashboard';
+import VideoStudioScreen from '../screens/VideoStudioScreen';
 import PrivacyPolicyScreen from '../screens/PrivacyPolicyScreen';
 import TermsScreen from '../screens/TermsScreen';
 import NotFoundScreen from '../screens/NotFoundScreen';
@@ -31,6 +32,7 @@ export type RootStackParamList = {
   Home: undefined;
   GameSelect: undefined;
   ParentDashboard: undefined;
+  VideoStudio: { verified?: boolean } | undefined;
   PrivacyPolicy: undefined;
   Terms: undefined;
   NotFound: undefined;
@@ -61,6 +63,7 @@ export const linking: LinkingOptions<RootStackParamList> = {
       Home: '',
       GameSelect: 'games',
       ParentDashboard: 'parent-dashboard',
+      VideoStudio: 'video-studio',
       PrivacyPolicy: 'privacy',
       Terms: 'terms',
       MathMonsters: 'games/math-monsters',
@@ -117,6 +120,11 @@ const RootNavigator = () => {
         name="ParentDashboard"
         component={ParentDashboard}
         options={{ title: 'Control Settings' }}
+      />
+      <Stack.Screen
+        name="VideoStudio"
+        component={VideoStudioScreen}
+        options={{ title: 'AI Video Studio' }}
       />
       <Stack.Screen
         name="PrivacyPolicy"

@@ -234,6 +234,30 @@ Requires an Apple Developer account and EAS configured for iOS.
 
 ---
 
+## 🎬 AI Video Studio (Remotion System Walkthrough Generator)
+
+Integrated directly inside EduPlay Offline (`/video-studio`, accessible from **Control Settings → AI Video Studio** or the footer after unlocking the **Parent Gate**):
+
+- **Automatic System Analyzer** (`server/videoStudio/analyzer.ts`): Inspects real source code routes, screens, and all 18 games to build a grounded feature inventory (zero invented features).
+- **AI Script Generator** (`server/videoStudio/scriptGenerator.ts`): Supports server-side **OpenAI** or **Gemini** via `.env` plus an offline System-Grounded Trainer Script Engine (`en`, `fil`, `ceb`).
+- **Automated Playwright Screen Demonstrations** (`server/videoStudio/screenCapture.ts`): Captures real sandboxed UI screens using sanitized demo data (`Maya`, Age `7`).
+- **Multi-Provider AI Voiceover** (`server/videoStudio/ttsService.ts`): Supports **OpenAI TTS**, **ElevenLabs**, and real local **Windows SAPI** voices (Male/Female) with exact WAV duration synchronization + ambient background music.
+- **Remotion Motion-Graphics & Background Queue** (`remotion/`, `server/videoStudio/renderQueue.ts`): Renders **1080p / 720p / Vertical 1080×1920 / Square 1080×1080** at **30/60 FPS** with animated cursor, click ripples, focus highlights, workflow diagram, synchronized subtitles, and exports **MP4 + `.SRT` + PNG thumbnail + narration audio**.
+
+### Running AI Video Studio Locally
+1. Copy `.env.example` to `.env` (optional: add `OPENAI_API_KEY`, `GEMINI_API_KEY`, or `ELEVENLABS_API_KEY` — works 100% locally with Windows SAPI + System-Grounded Script Engine even without cloud keys!).
+2. Start the AI Video Studio backend server:
+   ```bash
+   npm run video-studio:server
+   ```
+3. Open EduPlay Offline Web (`npm run start:web` or `npm run serve:pwa`), unlock **Control Settings**, and click **🎬 AI Video Studio — Walkthrough Generator**.
+4. Optional: launch the Remotion Studio timeline directly:
+   ```bash
+   npm run video-studio:preview
+   ```
+
+---
+
 ## 📄 License & credits
 
 - For educational use.
@@ -241,4 +265,4 @@ Requires an Apple Developer account and EAS configured for iOS.
 
 ---
 
-**EduPlay Offline** – 15 learning games, no internet, no ads. Have fun learning.
+**EduPlay Offline** – 18 learning games, no internet, no ads. Have fun learning.

@@ -27,6 +27,12 @@ const ROUTE_META: Record<string, RouteSeoMeta> = {
       'Track child learning progress, set daily screen time limits, adjust game difficulty, view local analytics, and export reports.',
     path: '/parent-dashboard',
   },
+  VideoStudio: {
+    title: 'AI Video Studio — Walkthrough Generator | EduPlay Offline',
+    description:
+      'Automatically analyze EduPlay Offline modules, capture real UI walkthroughs, synthesize AI narration, preview in Remotion Player, and render HD MP4 tutorials.',
+    path: '/video-studio',
+  },
   PrivacyPolicy: {
     title: 'Privacy Policy | EduPlay Offline',
     description:

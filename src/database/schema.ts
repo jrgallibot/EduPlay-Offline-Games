@@ -8,7 +8,7 @@ CREATE TABLE IF NOT EXISTS user (
 
 CREATE TABLE IF NOT EXISTS game_progress (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  game_key TEXT NOT NULL,
+  game_key TEXT NOT NULL UNIQUE,
   level INTEGER DEFAULT 1,
   score INTEGER DEFAULT 0,
   completed INTEGER DEFAULT 0,
@@ -30,7 +30,36 @@ CREATE TABLE IF NOT EXISTS settings (
   key TEXT NOT NULL UNIQUE,
   value TEXT
 );
+
+CREATE TABLE IF NOT EXISTS feedback_submissions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  email TEXT,
+  message TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
 `;
+
+export const GAME_KEYS = [
+  'math',
+  'story',
+  'world',
+  'art',
+  'science',
+  'chef',
+  'code',
+  'eco',
+  'music',
+  'logic',
+  'fruit',
+  'colorMatch',
+  'letterPop',
+  'numberHop',
+  'animalSound',
+  'memoryMatch',
+  'spellingBee',
+  'clockTime',
+] as const;
 
 export const seedData = `
 INSERT OR IGNORE INTO game_progress (game_key, level, score) VALUES
@@ -48,6 +77,8 @@ INSERT OR IGNORE INTO game_progress (game_key, level, score) VALUES
   ('colorMatch', 1, 0),
   ('letterPop', 1, 0),
   ('numberHop', 1, 0),
-  ('animalSound', 1, 0);
+  ('animalSound', 1, 0),
+  ('memoryMatch', 1, 0),
+  ('spellingBee', 1, 0),
+  ('clockTime', 1, 0);
 `;
-

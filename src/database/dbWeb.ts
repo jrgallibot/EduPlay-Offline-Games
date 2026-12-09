@@ -1,7 +1,8 @@
 /**
  * Web-only database layer using localStorage.
- * Same API as db.ts so the app works identically in the browser.
+ * Mirrors db.ts API so the app works identically in the browser.
  */
+import { GAME_KEYS } from './schema';
 
 const STORAGE_KEY = 'eduplay_web_db';
 
@@ -24,31 +25,46 @@ type RewardRow = {
   unlocked_at: string | null;
 };
 type SettingRow = { id: number; key: string; value: string | null };
+export interface FeedbackSubmission {
+  id?: number;
+  name: string;
+  email: string;
+  message: string;
+  created_at: string;
+}
 
 type WebStore = {
   user: UserRow[];
   game_progress: GameProgressRow[];
   rewards: RewardRow[];
   settings: SettingRow[];
+  feedback_submissions?: FeedbackSubmission[];
 };
-
-const GAME_KEYS = [
-  'math', 'story', 'world', 'art', 'science', 'chef', 'code', 'eco',
-  'music', 'logic', 'fruit', 'colorMatch', 'letterPop', 'numberHop', 'animalSound',
-];
 
 function loadStore(): WebStore {
   try {
     const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(STORAGE_KEY) : null;
     if (raw) {
-      return JSON.parse(raw) as WebStore;
+      const parsed = JSON.parse(raw) as WebStore;
+      return {
+        user: Array.isArray(parsed.user) ? parsed.user : [],
+        game_progress: Array.isArray(parsed.game_progress) ? parsed.game_progress : [],
+        rewards: Array.isArray(parsed.rewards) ? parsed.rewards : [],
+        settings: Array.isArray(parsed.settings) ? parsed.settings : [],
+        feedback_submissions: Array.isArray(parsed.feedback_submissions)
+          ? parsed.feedback_submissions
+          : [],
+      };
     }
-  } catch (_) {}
+  } catch {
+    // Fallback to empty store if corrupted
+  }
   return {
     user: [],
     game_progress: [],
     rewards: [],
     settings: [],
+    feedback_submissions: [],
   };
 }
 
@@ -62,29 +78,42 @@ function saveStore(store: WebStore): void {
   }
 }
 
-// Dummy for compatibility (not used on web)
 export const db = {} as unknown;
 
 export const initDB = async (): Promise<void> => {
   const store = loadStore();
   let changed = false;
 
-  if (store.game_progress.length === 0) {
-    store.game_progress = GAME_KEYS.map((game_key, i) => ({
-      id: i + 1,
-      game_key,
-      level: 1,
-      score: 0,
-      completed: 0,
-      stars: 0,
-      playtime: 0,
-      last_played: null,
-    }));
-    changed = true;
+  // Deduplicate any existing game_progress entries
+  const seen = new Set<string>();
+  const deduped: GameProgressRow[] = [];
+  for (const row of store.game_progress) {
+    if (!seen.has(row.game_key)) {
+      seen.add(row.game_key);
+      deduped.push(row);
+    } else {
+      changed = true;
+    }
   }
 
+  for (const game_key of GAME_KEYS) {
+    if (!seen.has(game_key)) {
+      deduped.push({
+        id: deduped.length + 1,
+        game_key,
+        level: 1,
+        score: 0,
+        completed: 0,
+        stars: 0,
+        playtime: 0,
+        last_played: null,
+      });
+      changed = true;
+    }
+  }
+
+  store.game_progress = deduped;
   if (changed) saveStore(store);
-  console.log('Database (web) initialized successfully');
 };
 
 export const executeSQL = (sql: string, params: any[] = []): any[] => {
@@ -134,12 +163,28 @@ export const getUser = async (): Promise<UserRow | null> => {
 
 export const createUser = async (name: string, age: number, avatar?: string): Promise<void> => {
   const store = loadStore();
-  store.user = [{
-    id: 1,
-    name,
-    age,
-    avatar: avatar || '👦',
-  }];
+  store.user = [
+    {
+      id: 1,
+      name,
+      age,
+      avatar: avatar || '🦊',
+    },
+  ];
+  saveStore(store);
+};
+
+export const updateUser = async (name: string, age: number, avatar?: string): Promise<void> => {
+  const store = loadStore();
+  const existing = store.user[0];
+  store.user = [
+    {
+      id: existing?.id ?? 1,
+      name,
+      age,
+      avatar: avatar || existing?.avatar || '🦊',
+    },
+  ];
   saveStore(store);
 };
 
@@ -170,8 +215,33 @@ export const updateGameProgress = async (
   saveStore(store);
 };
 
+export const incrementGamePlaytime = async (gameKey: string, seconds: number): Promise<void> => {
+  if (seconds <= 0) return;
+  const store = loadStore();
+  const row = store.game_progress.find((r) => r.game_key === gameKey);
+  if (!row) return;
+  row.playtime = (row.playtime || 0) + Math.round(seconds);
+  row.last_played = new Date().toISOString();
+  saveStore(store);
+};
+
 export const getAllProgress = async (): Promise<GameProgressRow[]> => {
   return executeSQL('SELECT * FROM game_progress ORDER BY game_key') as GameProgressRow[];
+};
+
+export const resetAllGameProgress = async (): Promise<void> => {
+  const store = loadStore();
+  store.game_progress = store.game_progress.map((row) => ({
+    ...row,
+    level: 1,
+    score: 0,
+    completed: 0,
+    stars: 0,
+    playtime: 0,
+    last_played: null,
+  }));
+  store.rewards = [];
+  saveStore(store);
 };
 
 export const unlockReward = async (rewardKey: string, rewardName: string): Promise<void> => {
@@ -204,4 +274,50 @@ export const getSetting = (key: string): string | null => {
 
 export const setSetting = (key: string, value: string): void => {
   executeSQL('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', [key, value]);
+};
+
+const getTodayIsoDate = () => new Date().toISOString().slice(0, 10);
+
+export const getDailyPlaytimeSeconds = (): number => {
+  const savedDate = getSetting('daily_playtime_date');
+  const today = getTodayIsoDate();
+  if (savedDate !== today) {
+    setSetting('daily_playtime_date', today);
+    setSetting('daily_playtime_seconds', '0');
+    return 0;
+  }
+  const raw = parseInt(getSetting('daily_playtime_seconds') || '0', 10);
+  return Number.isFinite(raw) && raw >= 0 ? raw : 0;
+};
+
+export const addDailyPlaytimeSeconds = (seconds: number): number => {
+  if (seconds <= 0) return getDailyPlaytimeSeconds();
+  const current = getDailyPlaytimeSeconds();
+  const next = current + Math.round(seconds);
+  setSetting('daily_playtime_date', getTodayIsoDate());
+  setSetting('daily_playtime_seconds', String(next));
+  return next;
+};
+
+export const saveFeedbackSubmission = async (
+  name: string,
+  email: string,
+  message: string
+): Promise<void> => {
+  const store = loadStore();
+  if (!store.feedback_submissions) store.feedback_submissions = [];
+  store.feedback_submissions.unshift({
+    id: store.feedback_submissions.length + 1,
+    name,
+    email,
+    message,
+    created_at: new Date().toISOString(),
+  });
+  store.feedback_submissions = store.feedback_submissions.slice(0, 20);
+  saveStore(store);
+};
+
+export const getFeedbackSubmissions = async (): Promise<FeedbackSubmission[]> => {
+  const store = loadStore();
+  return store.feedback_submissions || [];
 };

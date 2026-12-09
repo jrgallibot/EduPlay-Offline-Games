@@ -1,3 +1,4 @@
+import { Platform } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { Audio } from 'expo-av';
 import * as Speech from 'expo-speech';
@@ -7,14 +8,71 @@ import { getWavBase64 } from './wavTone';
 import { animalSoundAssets } from './animalSoundAssets';
 import { getSetting, setSetting } from '../database/db';
 
-// Audio objects for background music and sound effects
 let backgroundMusic: Audio.Sound | null = null;
 let winSound: Audio.Sound | null = null;
 let loseSound: Audio.Sound | null = null;
 let isMusicEnabled = true;
 let musicPlaying = false;
+let musicLoopTimeout: ReturnType<typeof setTimeout> | null = null;
+let pendingResumeTimeout: ReturnType<typeof setTimeout> | null = null;
+let lastFailureTime = 0;
+const FAILURE_MUSIC_COOLDOWN = 2500;
 
-// Load sound setting from storage (call after DB init)
+// Shared Web Audio API context for crisp, zero-latency musical tones on web
+let webAudioCtx: AudioContext | null = null;
+
+function getWebAudioContext(): AudioContext | null {
+  if (Platform.OS !== 'web' || typeof window === 'undefined') return null;
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return null;
+    if (!webAudioCtx) {
+      webAudioCtx = new AudioCtx();
+    }
+    if (webAudioCtx.state === 'suspended') {
+      webAudioCtx.resume().catch(() => {});
+    }
+    return webAudioCtx;
+  } catch {
+    return null;
+  }
+}
+
+function playWebTone(frequency: number, durationMs: number, volume: number = 0.14): boolean {
+  const ctx = getWebAudioContext();
+  if (!ctx) return false;
+  try {
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(frequency, now);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(volume, now + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + Math.max(0.06, durationMs / 1000));
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + Math.max(0.07, durationMs / 1000 + 0.02));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function clearScheduledAudioTimers() {
+  if (musicLoopTimeout) {
+    clearTimeout(musicLoopTimeout);
+    musicLoopTimeout = null;
+  }
+  if (pendingResumeTimeout) {
+    clearTimeout(pendingResumeTimeout);
+    pendingResumeTimeout = null;
+  }
+}
+
 export const loadSoundSetting = () => {
   try {
     const saved = getSetting('sound_enabled');
@@ -24,11 +82,10 @@ export const loadSoundSetting = () => {
   }
 };
 
-// Check if sound is enabled (for games to respect settings)
 export const getSoundEnabled = (): boolean => isMusicEnabled;
 
-// Initialize audio mode so game sounds play (iOS silent mode, Android duck others)
 export const initializeAudio = async () => {
+  if (Platform.OS === 'web') return;
   try {
     await Audio.setAudioModeAsync({
       playsInSilentModeIOS: true,
@@ -44,13 +101,23 @@ export const initializeAudio = async () => {
   }
 };
 
-// Play a musical note: audible tone via speech (vowel at pitch) + haptic. Set forcePlay true to play even when sound is off (e.g. animal sounds).
-const playNote = async (note: string, octave: number, duration: number = 200, syllable: string = 'e', forcePlay?: boolean) => {
+const playNote = async (
+  note: string,
+  octave: number,
+  duration: number = 200,
+  syllable: string = 'e',
+  forcePlay?: boolean
+) => {
   if (!forcePlay && !isMusicEnabled) return;
   try {
     const frequency = getNoteFrequency(note, octave);
-    const pitch = Math.max(0.6, Math.min(2.0, 1.0 + (frequency - 440) / 2200));
 
+    if (Platform.OS === 'web') {
+      playWebTone(frequency, duration, 0.14);
+      return;
+    }
+
+    const pitch = Math.max(0.6, Math.min(2.0, 1.0 + (frequency - 440) / 2200));
     const stopAt = Math.min(duration, 220);
     try {
       await Speech.speak(syllable, {
@@ -59,100 +126,81 @@ const playNote = async (note: string, octave: number, duration: number = 200, sy
         volume: 1.0,
         language: 'en',
       });
-      setTimeout(async () => {
+      setTimeout(() => {
         try {
-          await Speech.stop();
-        } catch (e) {}
+          Speech.stop();
+        } catch {}
       }, stopAt);
-    } catch (speechError) {
+    } catch {
       // fallback: haptic only
     }
     try {
       await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    } catch (e) {}
-  } catch (error) {
+    } catch {}
+  } catch {
     try {
       await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    } catch (e) {}
+    } catch {}
   }
 };
 
-// Generate a simple tone frequency (for creating melodies)
-const generateToneFrequency = (note: number, octave: number = 4): number => {
-  // A4 = 440Hz, calculate other notes
-  const A4 = 440;
-  const semitones = note - 9; // A is note 9
-  return A4 * Math.pow(2, (semitones + (octave - 4) * 12) / 12);
+export const playGameNote = async (note: string, octave: number = 5, duration: number = 180) => {
+  await playNote(note, octave, duration);
 };
-
-// Create a simple melody using expo-av (programmatic music)
-const createMelody = async (frequencies: number[], duration: number = 200): Promise<Audio.Sound> => {
-  // For now, we'll use a simple approach with expo-av
-  // In a full implementation, you'd generate actual audio buffers
-  // This is a placeholder that will work with haptics
-  
-  // Create a simple sound using expo-av's capabilities
-  // Note: Full audio generation requires Web Audio API which isn't directly available in RN
-  // So we'll use haptics as the primary feedback and prepare for audio files
-  
-  return null as any; // Placeholder
-};
-
-// EduPlay ringtone – playful melody when Game Sounds is ON (recognizable tune, "la" singing)
-let musicInterval: NodeJS.Timeout | null = null;
-let lastFailureTime = 0;
-const FAILURE_MUSIC_COOLDOWN = 3000;
 
 export const startBackgroundMusic = async () => {
   try {
     if (!isMusicEnabled || musicPlaying) return;
-    
+
     await stopBackgroundMusic();
     await initializeAudio();
     musicPlaying = true;
 
-    // Playful ringtone: "Twinkle Twinkle" first phrase – clear, recognizable tune when sounds ON
+    // Gentle cheerful melody loop
     const ringtoneMelody = [
-      { note: 'C', octave: 4, duration: 380 },
-      { note: 'C', octave: 4, duration: 380 },
-      { note: 'G', octave: 4, duration: 380 },
-      { note: 'G', octave: 4, duration: 380 },
-      { note: 'A', octave: 4, duration: 380 },
-      { note: 'A', octave: 4, duration: 380 },
-      { note: 'G', octave: 4, duration: 420 },
-      { note: 'F', octave: 4, duration: 380 },
-      { note: 'F', octave: 4, duration: 380 },
-      { note: 'E', octave: 4, duration: 380 },
-      { note: 'E', octave: 4, duration: 380 },
-      { note: 'D', octave: 4, duration: 380 },
-      { note: 'D', octave: 4, duration: 380 },
-      { note: 'C', octave: 4, duration: 500 },
+      { note: 'C', octave: 4, duration: 300 },
+      { note: 'E', octave: 4, duration: 300 },
+      { note: 'G', octave: 4, duration: 300 },
+      { note: 'E', octave: 4, duration: 300 },
+      { note: 'A', octave: 4, duration: 320 },
+      { note: 'G', octave: 4, duration: 400 },
+      { note: 'F', octave: 4, duration: 300 },
+      { note: 'E', octave: 4, duration: 300 },
+      { note: 'D', octave: 4, duration: 300 },
+      { note: 'C', octave: 4, duration: 450 },
     ];
 
-    const PAUSE_BETWEEN_LOOPS = 1200;
+    const PAUSE_BETWEEN_LOOPS = 3000;
 
     const playMusicLoop = async () => {
       if (!isMusicEnabled || !musicPlaying) return;
-      
       try {
         for (const n of ringtoneMelody) {
-          if (!isMusicEnabled || !musicPlaying) break;
-          await playNote(n.note, n.octave, n.duration, 'la');
-          await new Promise(resolve => setTimeout(resolve, 60));
+          if (!isMusicEnabled || !musicPlaying) return;
+          if (Platform.OS === 'web') {
+            playWebTone(getNoteFrequency(n.note, n.octave), n.duration, 0.05);
+            await new Promise((resolve) => setTimeout(resolve, n.duration + 90));
+          } else {
+            await playNote(n.note, n.octave, n.duration, 'la');
+            await new Promise((resolve) => setTimeout(resolve, 60));
+          }
         }
-        
         if (isMusicEnabled && musicPlaying) {
-          setTimeout(() => playMusicLoop(), PAUSE_BETWEEN_LOOPS);
+          musicLoopTimeout = setTimeout(() => {
+            musicLoopTimeout = null;
+            playMusicLoop();
+          }, PAUSE_BETWEEN_LOOPS);
         }
-      } catch (error) {
-        if (isMusicEnabled && musicPlaying) {
-          setTimeout(() => playMusicLoop(), 1000);
-        }
+      } catch {
+        // stop quietly
       }
     };
 
-    playMusicLoop();
-    
+    // On web, wait slightly so user interaction unlocks AudioContext cleanly
+    musicLoopTimeout = setTimeout(() => {
+      musicLoopTimeout = null;
+      playMusicLoop();
+    }, 600);
   } catch (error) {
     console.log('Error starting background music:', error);
     musicPlaying = false;
@@ -162,14 +210,12 @@ export const startBackgroundMusic = async () => {
 export const stopBackgroundMusic = async () => {
   try {
     musicPlaying = false;
-    
-    if (musicInterval) {
-      clearInterval(musicInterval);
-      musicInterval = null;
-    }
-    
-    await Speech.stop();
-    
+    clearScheduledAudioTimers();
+
+    try {
+      await Speech.stop();
+    } catch {}
+
     if (backgroundMusic) {
       await backgroundMusic.stopAsync();
       await backgroundMusic.unloadAsync();
@@ -180,57 +226,62 @@ export const stopBackgroundMusic = async () => {
   }
 };
 
-// Victory music - playful, celebratory (EduPlay style)
 export const playWinMusic = async () => {
   try {
     await stopBackgroundMusic();
     if (winSound) {
       await winSound.unloadAsync();
+      winSound = null;
     }
     if (!isMusicEnabled) return;
     const victoryNotes = [
-      { note: 'C', octave: 5, duration: 220 },
-      { note: 'E', octave: 5, duration: 220 },
-      { note: 'G', octave: 5, duration: 220 },
-      { note: 'C', octave: 6, duration: 500 },
+      { note: 'C', octave: 5, duration: 180 },
+      { note: 'E', octave: 5, duration: 180 },
       { note: 'G', octave: 5, duration: 180 },
-      { note: 'C', octave: 6, duration: 450 },
+      { note: 'C', octave: 6, duration: 420 },
     ];
     for (const note of victoryNotes) {
       await playNote(note.note, note.octave, note.duration);
-      await new Promise(resolve => setTimeout(resolve, 45));
+      await new Promise((resolve) => setTimeout(resolve, 140));
     }
-    setTimeout(() => startBackgroundMusic(), 2200);
+    pendingResumeTimeout = setTimeout(() => {
+      pendingResumeTimeout = null;
+      startBackgroundMusic();
+    }, 2200);
   } catch (error) {
     console.log('Error playing win music:', error);
   }
 };
 
-// Failure music - gentle, encouraging (with cooldown)
 export const playLoseMusic = async () => {
   try {
     const now = Date.now();
     if (now - lastFailureTime < FAILURE_MUSIC_COOLDOWN) return;
     lastFailureTime = now;
     await stopBackgroundMusic();
-    if (loseSound) await loseSound.unloadAsync();
+    if (loseSound) {
+      await loseSound.unloadAsync();
+      loseSound = null;
+    }
     if (!isMusicEnabled) return;
     const failureNotes = [
-      { note: 'C', octave: 4, duration: 250 },
-      { note: 'A', octave: 3, duration: 250 },
-      { note: 'F', octave: 3, duration: 400 },
+      { note: 'C', octave: 4, duration: 200 },
+      { note: 'A', octave: 3, duration: 200 },
+      { note: 'F', octave: 3, duration: 300 },
     ];
     for (const note of failureNotes) {
       await playNote(note.note, note.octave, note.duration);
-      await new Promise(resolve => setTimeout(resolve, 50));
+      await new Promise((resolve) => setTimeout(resolve, 160));
     }
-    setTimeout(() => startBackgroundMusic(), 1500);
+    pendingResumeTimeout = setTimeout(() => {
+      pendingResumeTimeout = null;
+      startBackgroundMusic();
+    }, 1500);
   } catch (error) {
     console.log('Error playing lose music:', error);
   }
 };
 
-// Animal sounds = pure sine-wave tone patterns (no Speech, no human/AI voice). Each animal has a distinct pitch pattern.
 const ANIMAL_TONES: Record<string, { note: string; octave: number; duration: number }[]> = {
   cow: [
     { note: 'G', octave: 2, duration: 450 },
@@ -253,9 +304,7 @@ const ANIMAL_TONES: Record<string, { note: string; octave: number; duration: num
     { note: 'A', octave: 4, duration: 100 },
     { note: 'G', octave: 4, duration: 100 },
   ],
-  sheep: [
-    { note: 'E', octave: 3, duration: 500 },
-  ],
+  sheep: [{ note: 'E', octave: 3, duration: 500 }],
   duck: [
     { note: 'A', octave: 5, duration: 120 },
     { note: 'A', octave: 5, duration: 120 },
@@ -267,26 +316,36 @@ const ANIMAL_TONES: Record<string, { note: string; octave: number; duration: num
   ],
 };
 
-/** Play real animal recording if available, otherwise pure-tone fallback. Always plays so the game is playable. */
 export const playAnimalSound = async (animalKey: string) => {
   const key = animalKey.toLowerCase();
-  await Speech.stop();
+  try {
+    await Speech.stop();
+  } catch {}
 
   const asset = animalSoundAssets[key];
   if (asset != null) {
     try {
       const { sound } = await Audio.Sound.createAsync(asset);
       await sound.playAsync();
-      await new Promise((r) => setTimeout(r, 2500));
+      await new Promise((r) => setTimeout(r, 1400));
       await sound.unloadAsync();
       return;
-    } catch (e) {
+    } catch {
       // fall through to tone fallback
     }
   }
 
   const sequence = ANIMAL_TONES[key];
   if (!sequence) return;
+
+  if (Platform.OS === 'web') {
+    for (const item of sequence) {
+      playWebTone(getNoteFrequency(item.note, item.octave), item.duration, 0.2);
+      await new Promise((r) => setTimeout(r, item.duration + 80));
+    }
+    return;
+  }
+
   const useDataUri = !FileSystem.cacheDirectory;
   try {
     for (let i = 0; i < sequence.length; i++) {
@@ -309,19 +368,22 @@ export const playAnimalSound = async (animalKey: string) => {
         await new Promise((r) => setTimeout(r, 80));
       }
     }
-  } catch (e) {
+  } catch {
     // ignore
   }
 };
 
-// Sound effects: real game tones (when sound on) + haptic
 export const playSoundEffect = async (type: 'correct' | 'wrong' | 'win' | 'click') => {
   if (!isMusicEnabled) return;
   try {
     switch (type) {
       case 'correct':
-        await playNote('E', 5, 120);
-        await playNote('G', 5, 120);
+        await playNote('E', 5, 110);
+        if (Platform.OS === 'web') {
+          setTimeout(() => playWebTone(getNoteFrequency('G', 5), 140, 0.14), 90);
+        } else {
+          await playNote('G', 5, 120);
+        }
         break;
       case 'wrong':
         await playNote('C', 3, 180);
@@ -330,51 +392,47 @@ export const playSoundEffect = async (type: 'correct' | 'wrong' | 'win' | 'click
         await playNote('C', 6, 220);
         break;
       case 'click':
-        await playNote('C', 5, 80);
+        await playNote('C', 5, 75);
         break;
       default:
         await playNote('C', 4, 80);
     }
-  } catch (error) {
+  } catch {
     try {
       await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    } catch (e) {}
+    } catch {}
   }
 };
 
-// Toggle sound on/off (saved to DB, used for music + effects)
 export const setMusicEnabled = (enabled: boolean) => {
   isMusicEnabled = enabled;
   setSetting('sound_enabled', enabled ? '1' : '0');
   if (!enabled) {
     stopBackgroundMusic();
-  } else {
-    startBackgroundMusic();
   }
 };
 
-// Cleanup all audio (call when leaving a game so sounds and music stop)
 export const cleanupAudio = async () => {
+  clearScheduledAudioTimers();
   try {
     await Speech.stop();
-  } catch (_) {}
+  } catch {}
   await stopBackgroundMusic();
   if (winSound) {
     try {
       await winSound.unloadAsync();
-    } catch (_) {}
+    } catch {}
     winSound = null;
   }
   if (loseSound) {
     try {
       await loseSound.unloadAsync();
-    } catch (_) {}
+    } catch {}
     loseSound = null;
   }
 };
 
-// Legacy functions for audio files
-let soundObjects: { [key: string]: any } = {};
+let soundObjects: { [key: string]: Audio.Sound } = {};
 
 export const loadSound = async (key: string, source: any) => {
   try {
@@ -417,4 +475,3 @@ export const unloadAllSounds = async () => {
     console.error('Error unloading sounds:', error);
   }
 };
-

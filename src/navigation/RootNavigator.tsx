@@ -1,8 +1,12 @@
 import React from 'react';
+import { LinkingOptions } from '@react-navigation/native';
 import { createStackNavigator } from '@react-navigation/stack';
 import HomeScreen from '../screens/HomeScreen';
 import GameSelectScreen from '../screens/GameSelectScreen';
 import ParentDashboard from '../screens/ParentDashboard';
+import PrivacyPolicyScreen from '../screens/PrivacyPolicyScreen';
+import TermsScreen from '../screens/TermsScreen';
+import NotFoundScreen from '../screens/NotFoundScreen';
 import MathMonstersGame from '../games/mathMonsters';
 import StoryBuilderGame from '../games/storyBuilder';
 import WorldExplorerGame from '../games/worldExplorer';
@@ -18,11 +22,18 @@ import ColorMatchParadeGame from '../games/colorMatchParade';
 import LetterPopBalloonsGame from '../games/letterPopBalloons';
 import NumberHopGame from '../games/numberHop';
 import AnimalSoundMatchGame from '../games/animalSoundMatch';
+import MemoryMatchGame from '../games/memoryMatch';
+import SpellingBeeGame from '../games/spellingBee';
+import ClockTimeGame from '../games/clockTime';
+import { COLORS } from '../theme/colors';
 
 export type RootStackParamList = {
   Home: undefined;
   GameSelect: undefined;
   ParentDashboard: undefined;
+  PrivacyPolicy: undefined;
+  Terms: undefined;
+  NotFound: undefined;
   MathMonsters: undefined;
   StoryBuilder: undefined;
   WorldExplorer: undefined;
@@ -38,6 +49,41 @@ export type RootStackParamList = {
   LetterPopBalloons: undefined;
   NumberHop: undefined;
   AnimalSoundMatch: undefined;
+  MemoryMatch: undefined;
+  SpellingBee: undefined;
+  ClockTime: undefined;
+};
+
+export const linking: LinkingOptions<RootStackParamList> = {
+  prefixes: ['eduplay-offline://', 'https://eduplay-offline.app'],
+  config: {
+    screens: {
+      Home: '',
+      GameSelect: 'games',
+      ParentDashboard: 'parent-dashboard',
+      PrivacyPolicy: 'privacy',
+      Terms: 'terms',
+      MathMonsters: 'games/math-monsters',
+      StoryBuilder: 'games/story-builder',
+      WorldExplorer: 'games/world-explorer',
+      ArtDetective: 'games/art-detective',
+      ScienceLab: 'games/science-lab',
+      ChefFractions: 'games/chef-fractions',
+      CodeBlocks: 'games/code-blocks',
+      EcoGuardians: 'games/eco-guardians',
+      MusicRhythm: 'games/music-rhythm',
+      LogicTown: 'games/logic-town',
+      FruitFinder: 'games/fruit-finder',
+      ColorMatchParade: 'games/color-match-parade',
+      LetterPopBalloons: 'games/letter-pop-balloons',
+      NumberHop: 'games/number-hop',
+      AnimalSoundMatch: 'games/animal-sound-match',
+      MemoryMatch: 'games/memory-match',
+      SpellingBee: 'games/spelling-bee',
+      ClockTime: 'games/clock-time',
+      NotFound: '*',
+    },
+  },
 };
 
 const Stack = createStackNavigator<RootStackParamList>();
@@ -48,13 +94,12 @@ const RootNavigator = () => {
       initialRouteName="Home"
       screenOptions={{
         headerStyle: {
-          backgroundColor: '#4CAF50',
+          backgroundColor: COLORS.primaryDark,
         },
-        headerTintColor: '#fff',
+        headerTintColor: '#FFFFFF',
         headerTitleStyle: {
           fontWeight: 'bold',
         },
-        // Required for ScrollView to get bounded height on web (flex chain)
         cardStyle: { flex: 1 },
       }}
     >
@@ -71,7 +116,22 @@ const RootNavigator = () => {
       <Stack.Screen
         name="ParentDashboard"
         component={ParentDashboard}
-        options={{ title: 'Parent Dashboard' }}
+        options={{ title: 'Control Settings' }}
+      />
+      <Stack.Screen
+        name="PrivacyPolicy"
+        component={PrivacyPolicyScreen}
+        options={{ title: 'Privacy Policy' }}
+      />
+      <Stack.Screen
+        name="Terms"
+        component={TermsScreen}
+        options={{ title: 'Terms of Service' }}
+      />
+      <Stack.Screen
+        name="NotFound"
+        component={NotFoundScreen}
+        options={{ title: 'Page Not Found' }}
       />
       <Stack.Screen
         name="MathMonsters"
@@ -148,9 +208,23 @@ const RootNavigator = () => {
         component={AnimalSoundMatchGame}
         options={{ title: 'Animal Sound Match' }}
       />
+      <Stack.Screen
+        name="MemoryMatch"
+        component={MemoryMatchGame}
+        options={{ title: 'Memory Match' }}
+      />
+      <Stack.Screen
+        name="SpellingBee"
+        component={SpellingBeeGame}
+        options={{ title: 'Spelling Bee' }}
+      />
+      <Stack.Screen
+        name="ClockTime"
+        component={ClockTimeGame}
+        options={{ title: 'Clock Time Master' }}
+      />
     </Stack.Navigator>
   );
 };
 
 export default RootNavigator;
-

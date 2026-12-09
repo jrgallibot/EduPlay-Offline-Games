@@ -13,3 +13,14 @@ web-build/
 .DS_Store
 *.db
 
+# Local signing & secrets (never commit API keys or credentials)
+.env
+.env.*
+!.env.example
+credentials.json
+credentials/
+*.pem
+*.keystore
+android/keystores/*.keystore
+android/keystores/*.jks
+

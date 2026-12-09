@@ -1,0 +1,52 @@
+{
+  "id": "/",
+  "name": "EduPlay Offline — 18 Learning Games for Kids",
+  "short_name": "EduPlay Offline",
+  "description": "18 fun, safe, ad-free educational games with infinite leveling and Easy Mode for kids aged 3–12. Works 100% offline.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "portrait-primary",
+  "theme_color": "#1B5E20",
+  "background_color": "#E8F5E9",
+  "lang": "en",
+  "dir": "ltr",
+  "categories": ["education", "games", "kids"],
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Play All 18 Games",
+      "short_name": "18 Games",
+      "description": "Jump straight into the 18 offline learning games",
+      "url": "/games",
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Control Settings",
+      "short_name": "Settings",
+      "description": "Open Parent Dashboard and Control Settings",
+      "url": "/parent-dashboard",
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    }
+  ]
+}

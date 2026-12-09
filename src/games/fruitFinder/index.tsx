@@ -5,17 +5,28 @@ import {
   Text,
   StyleSheet,
   TouchableOpacity,
-  SafeAreaView,
   TextInput,
-  Alert,
   ScrollView,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Speech from 'expo-speech';
-import { playSoundEffect, startBackgroundMusic, stopBackgroundMusic, playWinMusic, playLoseMusic, cleanupAudio } from '../../utils/sound';
+import { shuffle } from '../../utils/math';
+import {
+  playSoundEffect,
+  startBackgroundMusic,
+  stopBackgroundMusic,
+  playWinMusic,
+  playLoseMusic,
+  cleanupAudio,
+} from '../../utils/sound';
 import { getGameProgress, updateGameProgress } from '../../database/db';
 import { getDifficulty, scaleNeeded } from '../../utils/difficulty';
+import { sanitizeText } from '../../utils/security';
 import { RewardModal } from '../../components/RewardModal';
 import { GameGuide } from '../../components/GameGuide';
+import { ScreenTimeGate } from '../../components/ScreenTimeGate';
+import { useGameSession } from '../../hooks/useGameSession';
+import { COLORS } from '../../theme/colors';
 
 interface Fruit {
   emoji: string;
@@ -23,33 +34,36 @@ interface Fruit {
   hint: string;
 }
 
-const fruits: Fruit[] = [
+const FRUITS: Fruit[] = [
   { emoji: '🍎', name: 'apple', hint: 'Red and crunchy' },
   { emoji: '🍌', name: 'banana', hint: 'Yellow and curved' },
-  { emoji: '🍊', name: 'orange', hint: 'Round and orange' },
-  { emoji: '🍇', name: 'grape', hint: 'Small and purple' },
-  { emoji: '🍓', name: 'strawberry', hint: 'Red with seeds' },
-  { emoji: '🍉', name: 'watermelon', hint: 'Big and green outside' },
-  { emoji: '🍑', name: 'peach', hint: 'Fuzzy and pink' },
-  { emoji: '🍒', name: 'cherry', hint: 'Small and red' },
-  { emoji: '🥝', name: 'kiwi', hint: 'Brown outside, green inside' },
+  { emoji: '🍊', name: 'orange', hint: 'Round and citrusy' },
+  { emoji: '🍇', name: 'grape', hint: 'Small and purple in bunches' },
+  { emoji: '🍓', name: 'strawberry', hint: 'Red berry with tiny seeds' },
+  { emoji: '🍉', name: 'watermelon', hint: 'Big and green outside, juicy red inside' },
+  { emoji: '🍑', name: 'peach', hint: 'Fuzzy and sweet pink-orange' },
+  { emoji: '🍒', name: 'cherry', hint: 'Small red pair on stems' },
+  { emoji: '🥝', name: 'kiwi', hint: 'Fuzzy brown outside, bright green inside' },
   { emoji: '🍐', name: 'pear', hint: 'Green and shaped like a bell' },
-  { emoji: '🥭', name: 'mango', hint: 'Yellow and tropical' },
-  { emoji: '🍍', name: 'pineapple', hint: 'Spiky and yellow' },
+  { emoji: '🥭', name: 'mango', hint: 'Golden and tropical' },
+  { emoji: '🍍', name: 'pineapple', hint: 'Spiky yellow crown on top' },
 ];
 
-const EASY_FRUITS = fruits.slice(0, 6);
+const EASY_FRUITS = FRUITS.slice(0, 6);
 const baseRequired = (level: number) => (level <= 2 ? 3 : level <= 4 ? 4 : 5);
 const requiredCorrectForLevel = (level: number) => scaleNeeded(baseRequired(level), getDifficulty());
 
 function normalizeInput(input: string): string {
-  return input.trim().toLowerCase().replace(/\s+/g, ' ').replace(/^(a |an )/, '').trim();
+  return sanitizeText(input, 40)
+    .toLowerCase()
+    .replace(/^(a |an )/, '')
+    .trim();
 }
 
 function isAnswerCorrect(rawInput: string, correctName: string): boolean {
   const raw = normalizeInput(rawInput);
   const correct = correctName.toLowerCase();
-  if (raw === '') return false;
+  if (!raw) return false;
   if (raw === correct) return true;
   if (raw === correct + 's') return true;
   if (raw.endsWith('es') && raw.slice(0, -2) === correct) return true;
@@ -60,18 +74,11 @@ function isAnswerCorrect(rawInput: string, correctName: string): boolean {
 
 type Choice = { letter: string; name: string };
 
-function getChoices(correct: Fruit, pool: Fruit[]): Choice[] {
-  const others = pool.filter((f) => f.name !== correct.name);
-  const wrong = others.sort(() => Math.random() - 0.5).slice(0, 2).map((f) => ({ letter: '', name: f.name }));
-  const options: Choice[] = [
-    { letter: 'A', name: correct.name },
-    { letter: 'B', name: wrong[0].name },
-    { letter: 'C', name: wrong[1].name },
-  ].sort(() => Math.random() - 0.5);
-  options[0].letter = 'A';
-  options[1].letter = 'B';
-  options[2].letter = 'C';
-  return options;
+function getChoices(correct: Fruit, pool: Fruit[], count: number = 3): Choice[] {
+  const others = shuffle(pool.filter((f) => f.name !== correct.name));
+  const raw = shuffle([correct.name, ...others.slice(0, count - 1).map((f) => f.name)]);
+  const letters = ['A', 'B', 'C'];
+  return raw.map((name, i) => ({ letter: letters[i] || String(i + 1), name }));
 }
 
 const FruitFinderGame: React.FC = () => {
@@ -83,170 +90,212 @@ const FruitFinderGame: React.FC = () => {
   const [showReward, setShowReward] = useState(false);
   const [showHint, setShowHint] = useState(false);
   const [showGuide, setShowGuide] = useState(true);
-  const [correctFeedback, setCorrectFeedback] = useState('');
+  const [feedback, setFeedback] = useState<{ text: string; ok: boolean } | null>(null);
   const [choices, setChoices] = useState<Choice[]>([]);
-  const correctCountRef = React.useRef(0);
-  const speakTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [isLocked, setIsLocked] = useState(false);
+
+  const correctCountRef = useRef(0);
+  const levelRef = useRef(1);
+  const timersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+
+  const { timeLimitReached, recordAnswer, recordLevelComplete, grantExtraTime } =
+    useGameSession('fruit', 'Fruit Vocabulary Pro');
+
+  const clearTimers = () => {
+    timersRef.current.forEach(clearTimeout);
+    timersRef.current = [];
+  };
 
   useFocusEffect(
     useCallback(() => {
       return () => {
+        clearTimers();
         cleanupAudio();
       };
     }, [])
   );
 
-  useEffect(() => {
-    loadProgress();
-    startBackgroundMusic();
-    generateNewFruit();
-    
-    return () => {
-      stopBackgroundMusic();
-    };
-  }, []);
+  const getFruitPool = (lvl: number) => {
+    const diff = getDifficulty();
+    if (diff === 'easy') return lvl <= 4 ? EASY_FRUITS : FRUITS;
+    if (diff === 'hard') return FRUITS;
+    return lvl <= 2 ? EASY_FRUITS : FRUITS;
+  };
 
-  const loadProgress = async () => {
-    const progress = await getGameProgress('fruit');
-    if (progress) {
-      setLevel(progress.level);
-      setScore(progress.score);
+  const speakQuestion = (optionList: Choice[]) => {
+    if (optionList.length < 2) return;
+    try {
+      Speech.stop();
+      const spokenOpts = optionList.map((o) => `${o.letter}. ${o.name}`).join('. ');
+      const phrase = `What is this fruit? ${spokenOpts}.`;
+      Speech.speak(phrase, { rate: 0.78, volume: 1, language: 'en' });
+    } catch {
+      // ignore speech errors
     }
   };
 
-  const getFruitPool = (lvl: number) => {
+  const generateNewFruit = useCallback((levelOverride?: number) => {
+    const lvl = typeof levelOverride === 'number' ? levelOverride : levelRef.current;
     const diff = getDifficulty();
-    if (diff === 'easy') return lvl <= 4 ? EASY_FRUITS : fruits;
-    if (diff === 'hard') return fruits;
-    return lvl <= 2 ? EASY_FRUITS : fruits;
-  };
-
-  const generateNewFruit = (levelOverride?: number) => {
-    const lvl = levelOverride ?? level;
     const pool = getFruitPool(lvl);
     const randomFruit = pool[Math.floor(Math.random() * pool.length)];
-    const optionList = getChoices(randomFruit, pool);
+    const optionList = getChoices(randomFruit, pool, diff === 'easy' ? 2 : 3);
+
     setCurrentFruit(randomFruit);
     setChoices(optionList);
     setUserAnswer('');
-    setShowHint(false);
-    setCorrectFeedback('');
-    if (speakTimeoutRef.current) {
-      clearTimeout(speakTimeoutRef.current);
-      speakTimeoutRef.current = null;
-    }
-    Speech.stop();
-    speakTimeoutRef.current = setTimeout(() => {
-      speakTimeoutRef.current = null;
-      speakQuestion(optionList);
-    }, 700);
-  };
+    setShowHint(diff === 'easy');
+    setFeedback(null);
+    setIsLocked(false);
 
-  const speakQuestion = (optionList?: Choice[]) => {
-    const list = optionList ?? choices;
-    if (!currentFruit || list.length < 3) return;
-    const phrase = `What is this fruit? A. ${list[0].name}. B. ${list[1].name}. C. ${list[2].name}.`;
-    Speech.speak(phrase, { rate: 0.65, volume: 1, language: 'en' });
-  };
+    const t = setTimeout(() => {
+      speakQuestion(optionList);
+    }, 600);
+    timersRef.current.push(t);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const progress = await getGameProgress('fruit');
+      if (cancelled) return;
+      const startLevel = progress?.level ?? 1;
+      levelRef.current = startLevel;
+      setLevel(startLevel);
+      setScore(progress?.score ?? 0);
+      generateNewFruit(startLevel);
+    })();
+    startBackgroundMusic();
+    return () => {
+      cancelled = true;
+      clearTimers();
+      stopBackgroundMusic();
+    };
+  }, [generateNewFruit]);
 
   const checkAnswer = async () => {
-    if (!currentFruit) return;
-    const answerToCheck = userAnswer;
-    const fruitToCheck = currentFruit;
+    if (!currentFruit || isLocked || !userAnswer.trim()) return;
 
-    const isCorrect = isAnswerCorrect(answerToCheck, fruitToCheck.name);
+    const isCorrect = isAnswerCorrect(userAnswer, currentFruit.name);
+    recordAnswer(isCorrect);
 
     if (isCorrect) {
+      setIsLocked(true);
       playSoundEffect('correct');
       const newScore = score + 20;
       setScore(newScore);
       correctCountRef.current = correctCount + 1;
       setCorrectCount(correctCountRef.current);
 
-      const required = requiredCorrectForLevel(level);
+      const required = requiredCorrectForLevel(levelRef.current);
       if (correctCountRef.current >= required) {
         await playWinMusic();
-        const newLevel = level + 1;
+        const newLevel = levelRef.current + 1;
+        levelRef.current = newLevel;
         await updateGameProgress('fruit', {
           level: newLevel,
           score: newScore,
           stars: Math.min(3, level),
+          completed: 1,
         });
+        await recordLevelComplete(newLevel);
+        setFeedback({ text: `Awesome! It's ${currentFruit.name}! Level Up! 🎉`, ok: true });
         setShowReward(true);
-        setTimeout(() => {
+        const t = setTimeout(() => {
           setShowReward(false);
           setLevel(newLevel);
           correctCountRef.current = 0;
           setCorrectCount(0);
           generateNewFruit(newLevel);
         }, 2000);
+        timersRef.current.push(t);
       } else {
-        setCorrectFeedback(`Correct! It's ${fruitToCheck.name}! Next fruit…`);
-        setTimeout(() => {
-          setCorrectFeedback('');
-          generateNewFruit();
-        }, 1000);
+        setFeedback({ text: `Correct! That's a ${currentFruit.name}! 🍎`, ok: true });
+        const t = setTimeout(() => generateNewFruit(levelRef.current), 950);
+        timersRef.current.push(t);
       }
     } else {
       await playLoseMusic();
       playSoundEffect('wrong');
-      Alert.alert(
-        'Not quite!',
-        `The answer was "${fruitToCheck.name}". Hint: ${fruitToCheck.hint}`,
-        [{ text: 'Try Again', onPress: () => setUserAnswer('') }]
-      );
+      setShowHint(true);
+      setFeedback({
+        text: `Not quite! Hint: ${currentFruit.hint}. Try again!`,
+        ok: false,
+      });
     }
   };
 
   return (
-    <SafeAreaView style={styles.container}>
+    <SafeAreaView edges={['bottom', 'left', 'right']} style={styles.container}>
       <View style={styles.header}>
-        <Text style={styles.headerText}>
-          Level {level} | Score: {score} | Correct: {correctCount}/{requiredCorrectForLevel(level)}
-        </Text>
-        <Text style={styles.headerSubtext}>
-          Level {level}: Get {requiredCorrectForLevel(level)} correct to level up. Each correct = new fruit!
-        </Text>
+        <View style={styles.headerTopRow}>
+          <Text style={styles.headerText}>
+            Level {level} | Score: {score} | Correct: {correctCount}/{requiredCorrectForLevel(level)}
+          </Text>
+          <TouchableOpacity
+            style={styles.helpBtn}
+            onPress={() => setShowGuide(true)}
+            accessibilityRole="button"
+            accessibilityLabel="How to play Fruit Finder"
+          >
+            <Text style={styles.helpBtnText}>?</Text>
+          </TouchableOpacity>
+        </View>
       </View>
 
-      <ScrollView contentContainerStyle={styles.scrollContent}>
+      <ScrollView contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
         <View style={styles.gameContainer}>
-          <Text style={styles.title}>🍎 Fruit Finder 🍎</Text>
+          <Text style={styles.title}>🍎 Fruit Finder</Text>
           <Text style={styles.instruction}>
-            What is this fruit? Choose A, B, or C (or type the name)!
+            Choose A, B, or C — or type the fruit name below!
           </Text>
-          {correctFeedback ? (
-            <Text style={styles.correctFeedback}>{correctFeedback}</Text>
+
+          {feedback ? (
+            <View style={[styles.feedbackBox, feedback.ok ? styles.feedbackOk : styles.feedbackBad]}>
+              <Text style={styles.feedbackText}>{feedback.text}</Text>
+            </View>
           ) : null}
 
           {currentFruit && (
             <>
-              <TouchableOpacity style={styles.hearButton} onPress={() => speakQuestion()}>
-                <Text style={styles.hearButtonText}>🔊 Hear: What is this fruit? A. … B. … C. …</Text>
+              <TouchableOpacity
+                style={styles.hearButton}
+                onPress={() => speakQuestion(choices)}
+                accessibilityRole="button"
+              >
+                <Text style={styles.hearButtonText}>🔊 Hear Choices Aloud</Text>
               </TouchableOpacity>
 
               <View style={styles.fruitContainer}>
                 <Text style={styles.fruitEmoji}>{currentFruit.emoji}</Text>
               </View>
 
-              {choices.length >= 3 && (
-                <View style={styles.choicesRow}>
-                  {choices.map((c) => (
-                    <TouchableOpacity
-                      key={c.letter}
-                      style={[styles.choiceButton, userAnswer === c.name && styles.choiceButtonSelected]}
-                      onPress={() => setUserAnswer(c.name)}
-                    >
-                      <Text style={styles.choiceLetter}>{c.letter}.</Text>
-                      <Text style={styles.choiceName}>{c.name}</Text>
-                    </TouchableOpacity>
-                  ))}
-                </View>
-              )}
+              <View style={styles.choicesRow}>
+                {choices.map((c) => (
+                  <TouchableOpacity
+                    key={c.letter}
+                    style={[
+                      styles.choiceButton,
+                      userAnswer === c.name && styles.choiceButtonSelected,
+                    ]}
+                    onPress={() => {
+                      playSoundEffect('click');
+                      setUserAnswer(c.name);
+                      setFeedback(null);
+                    }}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: userAnswer === c.name }}
+                  >
+                    <Text style={styles.choiceLetter}>{c.letter}.</Text>
+                    <Text style={styles.choiceName}>{c.name}</Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
 
               <TouchableOpacity
                 style={styles.hintButton}
-                onPress={() => setShowHint(!showHint)}
+                onPress={() => setShowHint((h) => !h)}
+                accessibilityRole="button"
               >
                 <Text style={styles.hintButtonText}>
                   {showHint ? '🙈 Hide Hint' : '💡 Show Hint'}
@@ -264,25 +313,33 @@ const FruitFinderGame: React.FC = () => {
                 <TextInput
                   style={styles.input}
                   value={userAnswer}
-                  onChangeText={setUserAnswer}
+                  onChangeText={(t) => {
+                    setUserAnswer(t);
+                    setFeedback(null);
+                  }}
                   placeholder="e.g., apple"
+                  placeholderTextColor={COLORS.textMuted}
                   autoCapitalize="none"
                   autoCorrect={false}
+                  maxLength={30}
                   onSubmitEditing={checkAnswer}
+                  accessibilityLabel="Fruit name input"
                 />
               </View>
 
               <TouchableOpacity
-                style={[styles.checkButton, !userAnswer && styles.checkButtonDisabled]}
+                style={[styles.checkButton, !userAnswer.trim() && styles.checkButtonDisabled]}
                 onPress={checkAnswer}
-                disabled={!userAnswer}
+                disabled={!userAnswer.trim() || isLocked}
+                accessibilityRole="button"
               >
                 <Text style={styles.checkButtonText}>✓ Check Answer</Text>
               </TouchableOpacity>
 
               <TouchableOpacity
                 style={styles.skipButton}
-                onPress={generateNewFruit}
+                onPress={() => generateNewFruit(levelRef.current)}
+                accessibilityRole="button"
               >
                 <Text style={styles.skipButtonText}>⏭️ Skip This Fruit</Text>
               </TouchableOpacity>
@@ -298,39 +355,21 @@ const FruitFinderGame: React.FC = () => {
         onClose={() => setShowReward(false)}
       />
 
+      <ScreenTimeGate visible={timeLimitReached} onGrantExtraTime={grantExtraTime} />
+
       <GameGuide
         visible={showGuide}
         onClose={() => setShowGuide(false)}
         title="Fruit Finder"
         icon="🍎"
         steps={[
-          { emoji: '🔊', text: 'Tap "Hear: What is this fruit? A. … B. … C. …" to hear: What is this fruit? A. apple. B. mango. C. grapes. (the 3 options change each round)' },
-          {
-            emoji: '👀',
-            text: 'Look at the fruit picture shown',
-          },
-          {
-            emoji: '⌨️',
-            text: 'Type the name of the fruit (like: apple, banana)',
-          },
-          {
-            emoji: '✅',
-            text: 'Tap "Check Answer" to see if you are right',
-          },
-          {
-            emoji: '💡',
-            text: 'Tap "Show Hint" if you need help',
-          },
-          {
-            emoji: '🎯',
-            text: 'Level 1–2: 3 correct to level up. Level 3–4: 4 correct. Level 5+: 5 correct.',
-          },
+          { emoji: '👀', text: 'Look at the fruit picture in the card.' },
+          { emoji: '🔊', text: 'Tap Hear Choices Aloud to listen to options A, B, and C.' },
+          { emoji: '⌨️', text: 'Tap a choice or type the fruit name, then tap Check Answer!' },
         ]}
         tips={[
-          'Type the fruit name in English',
-          'Use small letters (apple not Apple)',
-          'Use hints if you are stuck!',
-          'Have fun learning fruit names!',
+          'Need help? Tap Show Hint for a clue.',
+          'Both singular and plural (apple / apples) are accepted!',
         ]}
       />
     </SafeAreaView>
@@ -338,187 +377,92 @@ const FruitFinderGame: React.FC = () => {
 };
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#FFF9C4',
-  },
-  header: {
-    backgroundColor: '#FFC107',
-    padding: 15,
+  container: { flex: 1, backgroundColor: COLORS.amberLight },
+  header: { backgroundColor: COLORS.orangeDark, padding: 14 },
+  headerTopRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  headerText: { color: '#FFFFFF', fontSize: 14, fontWeight: 'bold', flex: 1, textAlign: 'center' },
+  helpBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: 'rgba(255,255,255,0.22)',
     alignItems: 'center',
-  },
-  headerText: {
-    color: '#fff',
-    fontSize: 16,
-    fontWeight: 'bold',
-    textAlign: 'center',
-  },
-  headerSubtext: {
-    color: 'rgba(255,255,255,0.9)',
-    fontSize: 13,
-    marginTop: 4,
-    textAlign: 'center',
-  },
-  scrollContent: {
-    flexGrow: 1,
-    padding: 20,
-  },
-  gameContainer: {
-    flex: 1,
-    alignItems: 'center',
-  },
-  title: {
-    fontSize: 28,
-    fontWeight: 'bold',
-    color: '#F57C00',
-    textAlign: 'center',
-    marginBottom: 10,
-  },
-  instruction: {
-    fontSize: 16,
-    color: '#666',
-    textAlign: 'center',
-    marginBottom: 8,
-  },
-  correctFeedback: {
-    fontSize: 18,
-    fontWeight: '600',
-    color: '#2E7D32',
-    textAlign: 'center',
-    marginVertical: 8,
-  },
-  hearButton: {
-    backgroundColor: '#4CAF50',
-    paddingVertical: 12,
-    paddingHorizontal: 20,
-    borderRadius: 16,
-    marginBottom: 16,
-    alignItems: 'center',
-  },
-  hearButtonText: {
-    color: '#fff',
-    fontSize: 15,
-    fontWeight: '600',
-  },
-  choicesRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
     justifyContent: 'center',
-    gap: 12,
-    marginBottom: 20,
   },
+  helpBtnText: { color: '#FFFFFF', fontWeight: 'bold', fontSize: 15 },
+  scrollContent: { flexGrow: 1, padding: 18, paddingBottom: 32 },
+  gameContainer: { flex: 1, alignItems: 'center', maxWidth: 500, width: '100%', alignSelf: 'center' },
+  title: { fontSize: 26, fontWeight: 'bold', color: COLORS.orangeDark, textAlign: 'center', marginBottom: 6 },
+  instruction: { fontSize: 15, color: COLORS.textSecondary, textAlign: 'center', marginBottom: 12 },
+  feedbackBox: { width: '100%', padding: 12, borderRadius: 12, marginBottom: 12 },
+  feedbackOk: { backgroundColor: COLORS.primaryLight },
+  feedbackBad: { backgroundColor: COLORS.dangerBg },
+  feedbackText: { fontSize: 15, fontWeight: '700', color: COLORS.textPrimary, textAlign: 'center' },
+  hearButton: {
+    backgroundColor: COLORS.blue,
+    paddingVertical: 11,
+    paddingHorizontal: 18,
+    borderRadius: 999,
+    marginBottom: 14,
+  },
+  hearButtonText: { color: '#FFFFFF', fontSize: 14, fontWeight: 'bold' },
+  fruitContainer: {
+    backgroundColor: COLORS.surface,
+    borderRadius: 20,
+    padding: 32,
+    marginBottom: 18,
+    borderWidth: 2,
+    borderColor: '#FFCC80',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.12,
+    shadowRadius: 8,
+    elevation: 4,
+  },
+  fruitEmoji: { fontSize: 96, textAlign: 'center' },
+  choicesRow: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 10, marginBottom: 16 },
   choiceButton: {
-    backgroundColor: '#fff',
-    paddingVertical: 14,
-    paddingHorizontal: 20,
-    borderRadius: 16,
-    borderWidth: 3,
-    borderColor: '#FFC107',
-    minWidth: 100,
+    backgroundColor: COLORS.surface,
+    paddingVertical: 12,
+    paddingHorizontal: 18,
+    borderRadius: 14,
+    borderWidth: 2,
+    borderColor: COLORS.orange,
+    minWidth: 96,
     alignItems: 'center',
   },
-  choiceButtonSelected: {
-    backgroundColor: '#E8F5E9',
-    borderColor: '#4CAF50',
-  },
-  choiceLetter: {
-    fontSize: 18,
-    fontWeight: 'bold',
-    color: '#333',
-  },
-  choiceName: {
-    fontSize: 16,
-    color: '#333',
-    marginTop: 2,
-  },
-  fruitContainer: {
-    backgroundColor: '#fff',
-    borderRadius: 20,
-    padding: 40,
-    marginBottom: 20,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.3,
-    shadowRadius: 8,
-    elevation: 8,
-  },
-  fruitEmoji: {
-    fontSize: 120,
-    textAlign: 'center',
-  },
-  hintButton: {
-    backgroundColor: '#4CAF50',
+  choiceButtonSelected: { backgroundColor: COLORS.primaryLight, borderColor: COLORS.primaryDark, borderWidth: 3 },
+  choiceLetter: { fontSize: 16, fontWeight: 'bold', color: COLORS.orangeDark },
+  choiceName: { fontSize: 15, fontWeight: '600', color: COLORS.textPrimary, marginTop: 2 },
+  hintButton: { backgroundColor: COLORS.primary, paddingVertical: 10, paddingHorizontal: 16, borderRadius: 10, marginBottom: 12 },
+  hintButtonText: { color: '#FFFFFF', fontSize: 14, fontWeight: 'bold' },
+  hintContainer: {
+    backgroundColor: COLORS.primaryLight,
     padding: 12,
     borderRadius: 10,
-    marginBottom: 15,
-  },
-  hintButtonText: {
-    color: '#fff',
-    fontSize: 16,
-    fontWeight: 'bold',
-  },
-  hintContainer: {
-    backgroundColor: '#E8F5E9',
-    padding: 15,
-    borderRadius: 10,
-    marginBottom: 20,
-    borderWidth: 2,
-    borderColor: '#4CAF50',
-  },
-  hintText: {
-    fontSize: 16,
-    color: '#2E7D32',
-    textAlign: 'center',
-    fontStyle: 'italic',
-  },
-  inputContainer: {
+    marginBottom: 14,
+    borderWidth: 1,
+    borderColor: COLORS.primary,
     width: '100%',
-    marginBottom: 20,
   },
-  inputLabel: {
-    fontSize: 16,
-    color: '#333',
-    marginBottom: 10,
-    fontWeight: 'bold',
-  },
+  hintText: { fontSize: 15, color: COLORS.primaryDark, textAlign: 'center', fontWeight: '600' },
+  inputContainer: { width: '100%', marginBottom: 14 },
+  inputLabel: { fontSize: 15, color: COLORS.textPrimary, marginBottom: 6, fontWeight: 'bold' },
   input: {
-    backgroundColor: '#fff',
+    backgroundColor: COLORS.surface,
     borderWidth: 2,
-    borderColor: '#FFC107',
-    borderRadius: 10,
-    padding: 15,
+    borderColor: COLORS.orange,
+    borderRadius: 12,
+    padding: 14,
     fontSize: 18,
     textAlign: 'center',
+    color: COLORS.textPrimary,
   },
-  checkButton: {
-    backgroundColor: '#4CAF50',
-    padding: 18,
-    borderRadius: 10,
-    width: '100%',
-    marginBottom: 15,
-  },
-  checkButtonDisabled: {
-    backgroundColor: '#ccc',
-    opacity: 0.5,
-  },
-  checkButtonText: {
-    color: '#fff',
-    fontSize: 18,
-    fontWeight: 'bold',
-    textAlign: 'center',
-  },
-  skipButton: {
-    backgroundColor: '#FF9800',
-    padding: 15,
-    borderRadius: 10,
-    width: '100%',
-  },
-  skipButtonText: {
-    color: '#fff',
-    fontSize: 16,
-    textAlign: 'center',
-  },
+  checkButton: { backgroundColor: COLORS.primaryDark, padding: 16, borderRadius: 12, width: '100%', marginBottom: 10 },
+  checkButtonDisabled: { backgroundColor: COLORS.disabledBg },
+  checkButtonText: { color: '#FFFFFF', fontSize: 17, fontWeight: 'bold', textAlign: 'center' },
+  skipButton: { backgroundColor: COLORS.textSecondary, padding: 14, borderRadius: 12, width: '100%' },
+  skipButtonText: { color: '#FFFFFF', fontSize: 15, fontWeight: 'bold', textAlign: 'center' },
 });
 
 export default FruitFinderGame;
-

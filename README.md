@@ -1,10 +1,10 @@
 # 🎮 EduPlay Offline
 
-**15 Learning Games. One Safe App. No Internet Needed.**
+**18 Infinite Learning Games. One Safe App. No Internet Needed.**
 
-A comprehensive educational mobile game app built with React Native and Expo. Fifteen games help children aged 3–12 learn math, reading, geography, logic, colors, letters, numbers, and more—all offline.
+A comprehensive educational mobile & web game app built with React Native and Expo. Eighteen infinite-leveling games (with a dedicated kid-friendly Easy Mode) help children aged 3–12 learn math, reading, spelling, clock time, memory, geography, logic, colors, letters, numbers, and more—all offline.
 
-- **App version:** 1.0.3 · **Expo SDK:** 54
+- **App version:** 1.1.0 · **Expo SDK:** 54
 
 ---
 
@@ -15,30 +15,34 @@ A comprehensive educational mobile game app built with React Native and Expo. Fi
 - Local data with SQLite (expo-sqlite)
 - Works anywhere, anytime
 
-### 🎯 15 Educational Games
+### 🎯 18 Educational Games (Infinite Leveling)
 1. **👾 Math Monsters** – Addition, subtraction, multiplication
-2. **📚 Story Builder** – Create stories with word choices
-3. **🌍 World Explorer** – Geography and country quizzes
+2. **📚 Story Builder** – Create stories with word choices & read-aloud
+3. **🌍 World Explorer** – Geography and country quizzes (8 countries)
 4. **🎨 Art Detective** – Find matching shapes and patterns
-5. **🧪 Science Lab** – Simple experiments (volcano, magnet, rainbow)
+5. **🧪 Science Lab** – Hands-on experiments (6 experiments)
 6. **🍕 Chef Fractions** – Fractions with food slices
-7. **🚀 Code Blocks** – Visual coding (MOVE, TURN) to reach the star
+7. **🚀 Code Blocks** – Visual robot coding (infinite BFS-verified levels)
 8. **🌱 Eco Guardians** – Missions (ocean, trees, animals, recycle)
-9. **🎵 Music Rhythm** – Tap tiles in rhythm
-10. **🧩 Logic Town** – Build structures with logic rules
-11. **🍎 Fruit Finder** – Identify fruits (A/B/C or type)
+9. **🎵 Music Rhythm** – Tap tiles in rhythm with musical scale notes
+10. **🧩 Logic Town** – Build structures with structural logic rules
+11. **🍎 Fruit Finder** – Identify fruits with spoken clues & hints
 12. **🌈 Color Match Parade** – Tap the target color
-13. **🎈 Letter Pop Balloons** – Pop the target letter
-14. **🐸 Number Hop** – Tap numbers in order (1→2→…→7)
+13. **🎈 Letter Pop Balloons** – Pop the spoken target letter
+14. **🐸 Number Hop** – Tap numbers in counting order
 15. **🐾 Animal Sound Match** – Match real animal sounds (moo, woof, meow, etc.)
+16. **🃏 Memory Match** – Flip themed cards (Animals, Space, Ocean, Treats)
+17. **🐝 Spelling Bee** – Listen and spell words with letter tiles
+18. **⏰ Clock Time Master** – Tell time on an interactive analog clock
 
-### 👨‍👩‍👧 Parent Dashboard
-- **Adjust difficulty** – Easy, Normal, or Hard (affects all games)
-- **Screen time limit** – Set daily limit (minutes)
-- **Game sounds** – Toggle playful ringtone in games
-- **Progress** – View levels, scores, playtime per game
-- **Export report** – Copy progress summary
-- **Reset progress** – Clear all game data
+### 👨‍👩‍👧 Parent Dashboard & Security
+- **Parent Gate & Custom PIN** – Adult multiplication gate or optional hashed 4-digit Parent PIN
+- **Enforced Screen Time Limit** – Daily limit (15–180 min) enforced in-game with parent override
+- **Local Learning Analytics** – On-device accuracy, session counts, streak days, and favorite games (zero external trackers)
+- **Adjust Difficulty & Sounds** – Easy, Normal, or Hard + audio toggle (Web Audio API on browser)
+- **Profile Editor & Feedback Notes** – Validated forms with multi-layer spam protection
+- **Trophy Room & Progress Reports** – Unlockable rewards, export/copy summary, and reset controls
+- **Privacy Policy, Terms of Service & Custom 404** – Built-in legal pages, cookie/storage consent banner, HTTPS enforcement, SEO meta tags, social preview, favicon, `robots.txt`, and `sitemap.xml`
 
 ### 🏆 Progress & Rewards
 - Level progression and stars per game
@@ -167,11 +171,12 @@ Educative Games/
 
 ### Android (EAS Build)
 
-- **APK (e.g. sideload / internal):**
+- **APK (e.g. sideload / internal) & Frontpage Download:**
   ```bash
   npm run build:apk
-  # or
-  eas build --platform android --profile apk
+  # After downloading the built .apk from EAS, publish it to the Frontpage download button:
+  npm run publish-apk -- path/to/your-build.apk
+  npm run build:web
   ```
 
 - **AAB (Google Play):**
@@ -180,6 +185,7 @@ Educative Games/
   # or
   eas build --platform android --profile aab
   ```
+  If Play Console says "signed with the wrong key", you must use the same keystore as the first upload. See **[ANDROID_SIGNING.md](ANDROID_SIGNING.md)**.
 
 - **Production (store):**
   ```bash

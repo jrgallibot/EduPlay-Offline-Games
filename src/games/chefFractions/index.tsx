@@ -1,19 +1,28 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useFocusEffect } from '@react-navigation/native';
 import {
   View,
   Text,
   StyleSheet,
   TouchableOpacity,
-  SafeAreaView,
   ScrollView,
-  Alert,
 } from 'react-native';
-import { playSoundEffect, startBackgroundMusic, stopBackgroundMusic, playWinMusic, playLoseMusic, cleanupAudio } from '../../utils/sound';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import {
+  playSoundEffect,
+  startBackgroundMusic,
+  stopBackgroundMusic,
+  playWinMusic,
+  playLoseMusic,
+  cleanupAudio,
+} from '../../utils/sound';
 import { getGameProgress, updateGameProgress } from '../../database/db';
 import { getDifficulty, scaleLevel } from '../../utils/difficulty';
 import { RewardModal } from '../../components/RewardModal';
 import { GameGuide } from '../../components/GameGuide';
+import { ScreenTimeGate } from '../../components/ScreenTimeGate';
+import { useGameSession } from '../../hooks/useGameSession';
+import { COLORS } from '../../theme/colors';
 
 interface FractionChallenge {
   food: string;
@@ -21,48 +30,31 @@ interface FractionChallenge {
   targetFraction: { numerator: number; denominator: number };
 }
 
+const FOODS = ['🍕', '🍰', '🥧', '🍪', '🧀'];
+
 const ChefFractionsGame: React.FC = () => {
   const [level, setLevel] = useState(1);
   const [score, setScore] = useState(0);
   const [challenge, setChallenge] = useState<FractionChallenge | null>(null);
   const [selectedSlices, setSelectedSlices] = useState<number[]>([]);
   const [challengesCompleted, setChallengesCompleted] = useState(0);
+  const [feedback, setFeedback] = useState<{ text: string; ok: boolean } | null>(null);
+  const [isLocked, setIsLocked] = useState(false);
   const [showReward, setShowReward] = useState(false);
   const [showGuide, setShowGuide] = useState(true);
+  const levelRef = useRef(1);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const foods = ['🍕', '🍰', '🥧', '🍪', '🧀'];
+  const { timeLimitReached, recordAnswer, recordLevelComplete, grantExtraTime } =
+    useGameSession('chef', 'Master Fraction Chef');
 
-  useFocusEffect(
-    useCallback(() => {
-      return () => {
-        cleanupAudio();
-      };
-    }, [])
-  );
+  const neededForLevel = getDifficulty() === 'easy' ? 3 : getDifficulty() === 'hard' ? 6 : 5;
 
-  useEffect(() => {
-    loadProgress();
-    generateChallenge();
-    startBackgroundMusic(); // Start intense background music
-    
-    return () => {
-      stopBackgroundMusic(); // Stop music when leaving game
-    };
-  }, []);
-
-  const loadProgress = async () => {
-    const progress = await getGameProgress('chef');
-    if (progress) {
-      setLevel(progress.level);
-      setScore(progress.score);
-    }
-  };
-
-  const generateChallenge = () => {
-    const food = foods[Math.floor(Math.random() * foods.length)];
+  const generateChallenge = useCallback((lvl: number) => {
+    const food = FOODS[Math.floor(Math.random() * FOODS.length)];
     const diff = getDifficulty();
     const denominators = diff === 'easy' ? [2, 3, 4] : [2, 3, 4, 6, 8];
-    const effectiveLevel = scaleLevel(level, diff);
+    const effectiveLevel = scaleLevel(lvl, diff);
     const denominator = denominators[Math.min(effectiveLevel - 1, denominators.length - 1)];
     const numerator = Math.floor(Math.random() * (denominator - 1)) + 1;
 
@@ -72,9 +64,42 @@ const ChefFractionsGame: React.FC = () => {
       targetFraction: { numerator, denominator },
     });
     setSelectedSlices([]);
-  };
+    setFeedback(null);
+    setIsLocked(false);
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      return () => {
+        if (timerRef.current) clearTimeout(timerRef.current);
+        cleanupAudio();
+      };
+    }, [])
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const progress = await getGameProgress('chef');
+      if (cancelled) return;
+      const startLevel = progress?.level ?? 1;
+      levelRef.current = startLevel;
+      setLevel(startLevel);
+      setScore(progress?.score ?? 0);
+      generateChallenge(startLevel);
+    })();
+    startBackgroundMusic();
+    return () => {
+      cancelled = true;
+      if (timerRef.current) clearTimeout(timerRef.current);
+      stopBackgroundMusic();
+    };
+  }, [generateChallenge]);
 
   const toggleSlice = (index: number) => {
+    if (isLocked) return;
+    playSoundEffect('click');
+    setFeedback(null);
     if (selectedSlices.includes(index)) {
       setSelectedSlices(selectedSlices.filter((i) => i !== index));
     } else {
@@ -83,43 +108,47 @@ const ChefFractionsGame: React.FC = () => {
   };
 
   const checkAnswer = async () => {
-    if (!challenge) return;
+    if (!challenge || isLocked) return;
 
     const { numerator, denominator } = challenge.targetFraction;
-    const correctCount = numerator;
-
-    if (selectedSlices.length === correctCount) {
+    if (selectedSlices.length === numerator) {
+      setIsLocked(true);
       playSoundEffect('correct');
+      recordAnswer(true);
       const newScore = score + 20;
       setScore(newScore);
       const newCompleted = challengesCompleted + 1;
       setChallengesCompleted(newCompleted);
+      setFeedback({ text: `Yum! Exactly ${numerator}/${denominator}! 🍽️`, ok: true });
 
-      const neededForLevel = getDifficulty() === 'easy' ? 4 : getDifficulty() === 'hard' ? 6 : 5;
       if (newCompleted % neededForLevel === 0) {
         await playWinMusic();
-        const newLevel = level + 1;
+        const newLevel = levelRef.current + 1;
+        levelRef.current = newLevel;
         await updateGameProgress('chef', {
           level: newLevel,
           score: newScore,
-          stars: Math.min(3, Math.floor(newCompleted / 5)),
+          stars: Math.min(3, Math.max(1, Math.floor(newCompleted / neededForLevel))),
+          completed: 1,
         });
+        await recordLevelComplete(newLevel);
         setShowReward(true);
-        setTimeout(() => {
+        timerRef.current = setTimeout(() => {
           setShowReward(false);
           setLevel(newLevel);
-          generateChallenge();
+          generateChallenge(newLevel);
         }, 2000);
       } else {
-        setTimeout(() => generateChallenge(), 1000);
+        timerRef.current = setTimeout(() => generateChallenge(levelRef.current), 900);
       }
     } else {
-      await playLoseMusic(); // Play failure music
+      recordAnswer(false);
+      await playLoseMusic();
       playSoundEffect('wrong');
-      Alert.alert(
-        'Not Quite!',
-        `You need ${correctCount} slices for ${numerator}/${denominator}.`
-      );
+      setFeedback({
+        text: `Not quite! You picked ${selectedSlices.length}, but ${numerator}/${denominator} needs ${numerator} slice${numerator !== 1 ? 's' : ''}.`,
+        ok: false,
+      });
     }
   };
 
@@ -129,35 +158,51 @@ const ChefFractionsGame: React.FC = () => {
   const { numerator, denominator } = targetFraction;
 
   return (
-    <SafeAreaView style={styles.container}>
+    <SafeAreaView edges={['bottom', 'left', 'right']} style={styles.container}>
       <View style={styles.header}>
-        <Text style={styles.headerText}>
-          Level {level} | Score: {score} | Completed: {challengesCompleted}
-        </Text>
-        <Text style={styles.headerSubtext}>Complete 5 challenges to level up. Each correct = new fraction!</Text>
-      </View>
-
-      <View style={styles.objectiveBox}>
-        <Text style={styles.objectiveTitle}>🎯 Your goal</Text>
-        <Text style={styles.objectiveText}>
-          Learn fractions! A fraction like <Text style={styles.objectiveBold}>2/4</Text> means <Text style={styles.objectiveBold}>"2 out of 4 parts"</Text>. The <Text style={styles.objectiveBold}>top number</Text> = how many to pick. The <Text style={styles.objectiveBold}>bottom number</Text> = total slices. Tap that many slices, then tap Serve!
+        <View style={styles.headerTopRow}>
+          <Text style={styles.headerText}>
+            Level {level} | Score: {score} | Done: {challengesCompleted % neededForLevel}/{neededForLevel}
+          </Text>
+          <TouchableOpacity
+            style={styles.helpBtn}
+            onPress={() => setShowGuide(true)}
+            accessibilityRole="button"
+            accessibilityLabel="How to play Chef Fractions"
+          >
+            <Text style={styles.helpBtnText}>?</Text>
+          </TouchableOpacity>
+        </View>
+        <Text style={styles.headerSubtext}>
+          Complete {neededForLevel} orders to level up!
         </Text>
       </View>
 
       <ScrollView style={styles.scrollView} contentContainerStyle={styles.scrollContent}>
         <View style={styles.gameContainer}>
           <View style={styles.instructionBox}>
-            <Text style={styles.instructionLabel}>This round, choose this fraction:</Text>
+            <Text style={styles.instructionLabel}>Customer order:</Text>
             <Text style={styles.fraction}>
               {numerator}/{denominator}
             </Text>
             <Text style={styles.fractionMeaning}>
-              = "{numerator} out of {denominator}" → tap <Text style={styles.fractionBold}>{numerator} slice{numerator !== 1 ? 's' : ''}</Text>
+              = &quot;{numerator} out of {denominator}&quot; → tap{' '}
+              <Text style={styles.fractionBold}>
+                {numerator} slice{numerator !== 1 ? 's' : ''}
+              </Text>
             </Text>
           </View>
 
+          {feedback ? (
+            <View style={[styles.feedbackBox, feedback.ok ? styles.feedbackOk : styles.feedbackBad]}>
+              <Text style={styles.feedbackText}>{feedback.text}</Text>
+            </View>
+          ) : null}
+
           <View style={styles.plateContainer}>
-            <Text style={styles.plateLabel}>Tap {numerator} slice{numerator !== 1 ? 's' : ''} (the food is cut into {totalSlices} equal parts):</Text>
+            <Text style={styles.plateLabel}>
+              Tap {numerator} of the {totalSlices} equal slices:
+            </Text>
             <View style={styles.slicesGrid}>
               {Array.from({ length: totalSlices }).map((_, index) => {
                 const isSelected = selectedSlices.includes(index);
@@ -167,6 +212,9 @@ const ChefFractionsGame: React.FC = () => {
                     style={[styles.slice, isSelected && styles.selectedSlice]}
                     onPress={() => toggleSlice(index)}
                     activeOpacity={0.8}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: isSelected }}
+                    accessibilityLabel={`Slice ${index + 1}`}
                   >
                     <Text style={styles.food}>{food}</Text>
                     {isSelected && <Text style={styles.checkmark}>✓</Text>}
@@ -176,20 +224,21 @@ const ChefFractionsGame: React.FC = () => {
             </View>
           </View>
 
-          <View style={styles.selectionInfo}>
-            <Text style={styles.selectionText}>
-              You selected: {selectedSlices.length} / {totalSlices} slice{totalSlices !== 1 ? 's' : ''}
-            </Text>
-            {selectedSlices.length !== numerator && selectedSlices.length > 0 && (
-              <Text style={styles.selectionHint}>Need {numerator} slice{numerator !== 1 ? 's' : ''}. Tap more or tap a slice to unselect.</Text>
-            )}
-          </View>
+          <Text style={styles.selectionText}>
+            Selected: {selectedSlices.length} / {totalSlices} slices
+          </Text>
         </View>
       </ScrollView>
 
       <View style={styles.footer}>
-        <TouchableOpacity style={styles.submitButton} onPress={checkAnswer} activeOpacity={0.8}>
-          <Text style={styles.submitButtonText}>🍴 Serve!</Text>
+        <TouchableOpacity
+          style={styles.submitButton}
+          onPress={checkAnswer}
+          activeOpacity={0.85}
+          disabled={isLocked}
+          accessibilityRole="button"
+        >
+          <Text style={styles.submitButtonText}>🍴 Serve Order!</Text>
         </TouchableOpacity>
       </View>
 
@@ -200,22 +249,21 @@ const ChefFractionsGame: React.FC = () => {
         onClose={() => setShowReward(false)}
       />
 
+      <ScreenTimeGate visible={timeLimitReached} onGrantExtraTime={grantExtraTime} />
+
       <GameGuide
         visible={showGuide}
         onClose={() => setShowGuide(false)}
         title="Chef Fractions"
         icon="🍕"
         steps={[
-          { emoji: '🎯', text: 'Goal: learn what a fraction means by picking the right number of slices' },
-          { emoji: '🔢', text: 'A fraction has two numbers: top (numerator) and bottom (denominator)' },
-          { emoji: '📖', text: 'Example: 2/4 means "2 out of 4" – so tap 2 slices when the food has 4 slices' },
-          { emoji: '👆', text: 'Tap a slice to select it (green). Tap again to unselect' },
-          { emoji: '🍴', text: 'When you have the right number of slices, tap "Serve!" at the bottom' },
+          { emoji: '🔢', text: 'Top number (numerator) = how many slices to pick.' },
+          { emoji: '🍰', text: 'Bottom number (denominator) = total slices on the plate.' },
+          { emoji: '👆', text: 'Tap slices to pick them, then tap Serve Order!' },
         ]}
         tips={[
-          'Top number = how many slices to pick',
-          'Bottom number = how many slices in total',
-          'Complete 5 challenges to level up!',
+          'Tap a selected slice again to unselect it.',
+          `Serve ${neededForLevel} right orders to level up!`,
         ]}
       />
     </SafeAreaView>
@@ -223,172 +271,80 @@ const ChefFractionsGame: React.FC = () => {
 };
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#FFF8F0',
-  },
-  header: {
-    backgroundColor: '#E65100',
-    padding: 14,
+  container: { flex: 1, backgroundColor: '#FFF8F0' },
+  header: { backgroundColor: COLORS.orangeDark, padding: 14 },
+  headerTopRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  headerText: { color: '#FFFFFF', fontSize: 14, fontWeight: 'bold', flex: 1, textAlign: 'center' },
+  helpBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: 'rgba(255,255,255,0.22)',
     alignItems: 'center',
-  },
-  headerText: {
-    color: '#fff',
-    fontSize: 14,
-    fontWeight: 'bold',
-    textAlign: 'center',
-  },
-  headerSubtext: {
-    color: 'rgba(255,255,255,0.9)',
-    fontSize: 12,
-    marginTop: 4,
-    textAlign: 'center',
-  },
-  objectiveBox: {
-    backgroundColor: '#FF8F00',
-    marginHorizontal: 16,
-    marginTop: 12,
-    marginBottom: 8,
-    padding: 14,
-    borderRadius: 12,
-    borderWidth: 2,
-    borderColor: '#E65100',
-  },
-  objectiveTitle: {
-    fontSize: 17,
-    fontWeight: 'bold',
-    color: '#fff',
-    marginBottom: 8,
-  },
-  objectiveText: {
-    fontSize: 14,
-    color: '#fff',
-    lineHeight: 22,
-  },
-  objectiveBold: {
-    fontWeight: 'bold',
-    textDecorationLine: 'underline',
-  },
-  scrollView: {
-    flex: 1,
-  },
-  scrollContent: {
-    paddingBottom: 24,
-  },
-  gameContainer: {
-    padding: 20,
-  },
-  instructionBox: {
-    backgroundColor: '#fff',
-    padding: 18,
-    borderRadius: 14,
-    alignItems: 'center',
-    marginBottom: 18,
-    borderWidth: 2,
-    borderColor: '#FFB74D',
-  },
-  instructionLabel: {
-    fontSize: 16,
-    color: '#5D4037',
-    marginBottom: 8,
-    textAlign: 'center',
-  },
-  fraction: {
-    fontSize: 44,
-    fontWeight: 'bold',
-    color: '#E65100',
-    marginVertical: 6,
-  },
-  fractionMeaning: {
-    fontSize: 15,
-    color: '#5D4037',
-    textAlign: 'center',
-    marginTop: 4,
-  },
-  fractionBold: {
-    fontWeight: 'bold',
-    color: '#2E7D32',
-  },
-  plateContainer: {
-    backgroundColor: '#fff',
-    padding: 18,
-    borderRadius: 14,
-    marginBottom: 18,
-    borderWidth: 2,
-    borderColor: '#FFB74D',
-  },
-  plateLabel: {
-    fontSize: 15,
-    color: '#5D4037',
-    textAlign: 'center',
-    marginBottom: 14,
-  },
-  slicesGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
     justifyContent: 'center',
-    gap: 10,
   },
+  helpBtnText: { color: '#FFFFFF', fontWeight: 'bold', fontSize: 15 },
+  headerSubtext: { color: '#FFE0B2', fontSize: 12, marginTop: 4, textAlign: 'center' },
+  scrollView: { flex: 1 },
+  scrollContent: { paddingBottom: 24 },
+  gameContainer: { padding: 18, maxWidth: 540, width: '100%', alignSelf: 'center' },
+  instructionBox: {
+    backgroundColor: COLORS.surface,
+    padding: 18,
+    borderRadius: 16,
+    alignItems: 'center',
+    marginBottom: 14,
+    borderWidth: 2,
+    borderColor: '#FFB74D',
+  },
+  instructionLabel: { fontSize: 15, color: '#4E342E', marginBottom: 4 },
+  fraction: { fontSize: 44, fontWeight: 'bold', color: COLORS.orangeDark, marginVertical: 4 },
+  fractionMeaning: { fontSize: 15, color: '#4E342E', textAlign: 'center' },
+  fractionBold: { fontWeight: 'bold', color: COLORS.primaryDark },
+  feedbackBox: { padding: 12, borderRadius: 12, marginBottom: 14 },
+  feedbackOk: { backgroundColor: COLORS.primaryLight },
+  feedbackBad: { backgroundColor: COLORS.dangerBg },
+  feedbackText: { fontSize: 14, fontWeight: '700', color: COLORS.textPrimary, textAlign: 'center' },
+  plateContainer: {
+    backgroundColor: COLORS.surface,
+    padding: 18,
+    borderRadius: 16,
+    marginBottom: 14,
+    borderWidth: 2,
+    borderColor: '#FFB74D',
+  },
+  plateLabel: { fontSize: 15, color: '#4E342E', textAlign: 'center', marginBottom: 14 },
+  slicesGrid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 10 },
   slice: {
     width: 72,
     height: 72,
     backgroundColor: '#FFF8E1',
     borderRadius: 36,
     borderWidth: 3,
-    borderColor: '#DDD',
+    borderColor: '#BDBDBD',
     justifyContent: 'center',
     alignItems: 'center',
   },
-  selectedSlice: {
-    backgroundColor: '#C8E6C9',
-    borderColor: '#2E7D32',
-  },
-  food: {
-    fontSize: 36,
-  },
-  checkmark: {
-    position: 'absolute',
-    fontSize: 28,
-    color: '#2E7D32',
-  },
-  selectionInfo: {
-    alignItems: 'center',
-    marginBottom: 16,
-  },
-  selectionText: {
-    fontSize: 18,
-    fontWeight: 'bold',
-    color: '#333',
-  },
-  selectionHint: {
-    fontSize: 13,
-    color: '#E65100',
-    marginTop: 6,
-    fontStyle: 'italic',
-  },
+  selectedSlice: { backgroundColor: COLORS.primarySoft, borderColor: COLORS.primaryDark },
+  food: { fontSize: 34 },
+  checkmark: { position: 'absolute', fontSize: 26, fontWeight: 'bold', color: COLORS.primaryDark },
+  selectionText: { fontSize: 17, fontWeight: 'bold', color: COLORS.textPrimary, textAlign: 'center' },
   footer: {
-    paddingHorizontal: 20,
-    paddingVertical: 14,
-    paddingBottom: 20,
+    paddingHorizontal: 18,
+    paddingVertical: 12,
     backgroundColor: '#FFF8F0',
     borderTopWidth: 2,
-    borderTopColor: '#FF8F00',
+    borderTopColor: '#FFB74D',
   },
   submitButton: {
-    backgroundColor: '#2E7D32',
-    paddingVertical: 18,
-    paddingHorizontal: 24,
+    backgroundColor: COLORS.primaryDark,
+    paddingVertical: 16,
     borderRadius: 14,
     alignItems: 'center',
+    minHeight: 54,
     justifyContent: 'center',
-    minHeight: 56,
   },
-  submitButtonText: {
-    color: '#fff',
-    fontSize: 20,
-    fontWeight: 'bold',
-  },
+  submitButtonText: { color: '#FFFFFF', fontSize: 19, fontWeight: 'bold' },
 });
 
 export default ChefFractionsGame;
-

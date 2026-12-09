@@ -3,7 +3,7 @@
     "name": "EduPlay Offline",
     "slug": "eduplay-offline",
     "scheme": "eduplay-offline",
-    "version": "1.0.3",
+    "version": "1.1.0",
     "sdkVersion": "54.0.0",
     "orientation": "portrait",
     "userInterfaceStyle": "light",
@@ -32,11 +32,17 @@
       "blockedPermissions": [
         "android.permission.RECORD_AUDIO"
       ],
-      "versionCode": 4
+      "versionCode": 5
     },
     "web": {
-      "favicon": "./assets/logo.png",
-      "bundler": "metro"
+      "favicon": "./assets/favicon.png",
+      "bundler": "metro",
+      "name": "EduPlay Offline — 18 Learning Games for Kids",
+      "shortName": "EduPlay",
+      "description": "18 fun, safe, ad-free educational games with infinite leveling and kid-friendly Easy Mode for kids aged 3–12. Works 100% offline.",
+      "themeColor": "#1B5E20",
+      "backgroundColor": "#E8F5E9",
+      "lang": "en"
     },
     "plugins": [
       "expo-sqlite",
@@ -44,9 +50,9 @@
         "expo-build-properties",
         {
           "android": {
-            "compileSdkVersion": 35,
+            "compileSdkVersion": 36,
             "targetSdkVersion": 35,
-            "buildToolsVersion": "35.0.0",
+            "buildToolsVersion": "36.0.0",
             "enableMinifyInReleaseBuilds": true
           }
         }

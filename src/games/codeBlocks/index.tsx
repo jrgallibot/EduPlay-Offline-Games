@@ -1,112 +1,332 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useFocusEffect } from '@react-navigation/native';
 import {
   View,
   Text,
   StyleSheet,
   TouchableOpacity,
-  SafeAreaView,
   ScrollView,
-  Alert,
 } from 'react-native';
-import { playSoundEffect, startBackgroundMusic, stopBackgroundMusic, playWinMusic, playLoseMusic, cleanupAudio } from '../../utils/sound';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import {
+  playSoundEffect,
+  startBackgroundMusic,
+  stopBackgroundMusic,
+  playWinMusic,
+  playLoseMusic,
+  cleanupAudio,
+} from '../../utils/sound';
 import { getGameProgress, updateGameProgress } from '../../database/db';
+import { getDifficulty, getDifficultyLabel, Difficulty } from '../../utils/difficulty';
 import { RewardModal } from '../../components/RewardModal';
 import { GameGuide } from '../../components/GameGuide';
+import { ScreenTimeGate } from '../../components/ScreenTimeGate';
+import { useGameSession } from '../../hooks/useGameSession';
+import { COLORS } from '../../theme/colors';
 
-interface Level {
+type BlockType = 'MOVE' | 'TURN RIGHT' | 'TURN LEFT';
+
+interface CodeLevel {
   id: number;
   goal: string;
   hint: string;
-  blocks: string[];
+  blocks: BlockType[];
   gridSize: { rows: number; cols: number };
   robotStart: { row: number; col: number };
+  startDir: number; // 0=right, 1=down, 2=left, 3=up
   starPosition: { row: number; col: number };
+  obstacles: Array<{ row: number; col: number }>;
 }
 
-const levels: Level[] = [
+const HANDCRAFTED_LEVELS: CodeLevel[] = [
   {
     id: 1,
-    goal: 'Get the robot to the star ⭐',
-    hint: 'Tap MOVE twice, then tap Run. The robot moves right.',
+    goal: 'Straight Ahead! Reach the star ⭐',
+    hint: 'Tap MOVE twice, then tap Run Code.',
     blocks: ['MOVE'],
     gridSize: { rows: 3, cols: 3 },
     robotStart: { row: 1, col: 0 },
+    startDir: 0,
     starPosition: { row: 1, col: 2 },
+    obstacles: [],
   },
   {
     id: 2,
-    goal: 'Get the robot to the star ⭐',
-    hint: 'Move right twice, then TURN (to face down), then move down twice.',
-    blocks: ['MOVE', 'TURN'],
+    goal: 'Turn the Corner! Reach the star ⭐',
+    hint: 'Move right twice, TURN RIGHT (to face down), then move down twice.',
+    blocks: ['MOVE', 'TURN RIGHT'],
     gridSize: { rows: 3, cols: 3 },
     robotStart: { row: 0, col: 0 },
+    startDir: 0,
     starPosition: { row: 2, col: 2 },
+    obstacles: [],
+  },
+  {
+    id: 3,
+    goal: 'Dodge the Wall! 🧱',
+    hint: 'Go around the brick wall using TURN RIGHT and TURN LEFT.',
+    blocks: ['MOVE', 'TURN RIGHT', 'TURN LEFT'],
+    gridSize: { rows: 3, cols: 4 },
+    robotStart: { row: 0, col: 0 },
+    startDir: 0,
+    starPosition: { row: 0, col: 3 },
+    obstacles: [{ row: 0, col: 1 }, { row: 1, col: 1 }],
+  },
+  {
+    id: 4,
+    goal: 'Zig-Zag Maze! 🤖',
+    hint: 'Use TURN LEFT and TURN RIGHT to weave around the bricks.',
+    blocks: ['MOVE', 'TURN RIGHT', 'TURN LEFT'],
+    gridSize: { rows: 4, cols: 4 },
+    robotStart: { row: 3, col: 0 },
+    startDir: 0,
+    starPosition: { row: 0, col: 3 },
+    obstacles: [{ row: 3, col: 2 }, { row: 1, col: 1 }, { row: 1, col: 2 }],
+  },
+  {
+    id: 5,
+    goal: 'U-Turn Challenge! 🔄',
+    hint: 'Walk right to the opening, go up, then turn left back to the star!',
+    blocks: ['MOVE', 'TURN RIGHT', 'TURN LEFT'],
+    gridSize: { rows: 4, cols: 4 },
+    robotStart: { row: 2, col: 0 },
+    startDir: 0,
+    starPosition: { row: 0, col: 0 },
+    obstacles: [{ row: 1, col: 0 }, { row: 1, col: 1 }, { row: 1, col: 2 }],
+  },
+  {
+    id: 6,
+    goal: 'Master Coder Labyrinth! 🏆',
+    hint: 'Plan each turn carefully through the 4×4 obstacle course!',
+    blocks: ['MOVE', 'TURN RIGHT', 'TURN LEFT'],
+    gridSize: { rows: 4, cols: 4 },
+    robotStart: { row: 0, col: 0 },
+    startDir: 1,
+    starPosition: { row: 3, col: 3 },
+    obstacles: [
+      { row: 0, col: 2 },
+      { row: 1, col: 1 },
+      { row: 2, col: 1 },
+      { row: 2, col: 3 },
+    ],
   },
 ];
 
+// Verify grid reachability via BFS so infinite procedural levels are 100% solvable
+function isReachable(
+  rows: number,
+  cols: number,
+  start: { row: number; col: number },
+  star: { row: number; col: number },
+  obstacles: Array<{ row: number; col: number }>
+): boolean {
+  const blocked = new Set(obstacles.map((o) => `${o.row},${o.col}`));
+  const visited = new Set<string>([`${start.row},${start.col}`]);
+  const queue = [start];
+  const dirs = [
+    [0, 1],
+    [1, 0],
+    [0, -1],
+    [-1, 0],
+  ];
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    if (cur.row === star.row && cur.col === star.col) return true;
+    for (const [dr, dc] of dirs) {
+      const nr = cur.row + dr;
+      const nc = cur.col + dc;
+      const key = `${nr},${nc}`;
+      if (nr >= 0 && nr < rows && nc >= 0 && nc < cols && !blocked.has(key) && !visited.has(key)) {
+        visited.add(key);
+        queue.push({ row: nr, col: nc });
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Generates any level number (1..infinity) with difficulty-aware complexity.
+ * On Easy mode: 3x3 grid, 0-1 obstacles, super clear short path!
+ */
+function buildLevel(levelNumber: number, difficulty: Difficulty): CodeLevel {
+  const safeNum = Math.max(1, levelNumber);
+
+  // Handcrafted early levels (simplified on Easy mode by removing extra walls)
+  if (safeNum <= HANDCRAFTED_LEVELS.length) {
+    const base = HANDCRAFTED_LEVELS[safeNum - 1];
+    if (difficulty === 'easy') {
+      return {
+        ...base,
+        obstacles: base.obstacles.slice(0, safeNum <= 2 ? 0 : 1),
+      };
+    }
+    return base;
+  }
+
+  // Deterministic pseudo-random seeded by levelNumber for infinite procedural levels 7..∞
+  let seed = safeNum * 2654435761;
+  const nextRand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+
+  const rows = difficulty === 'easy' ? 3 : 4;
+  const cols = difficulty === 'easy' ? 3 : 4;
+  const maxObstacles = difficulty === 'easy' ? 1 : difficulty === 'hard' ? 4 : 2;
+
+  const corners = [
+    { row: 0, col: 0, dir: 0 },
+    { row: rows - 1, col: 0, dir: 0 },
+    { row: 0, col: cols - 1, dir: 1 },
+    { row: rows - 1, col: cols - 1, dir: 3 },
+  ];
+  const startPick = corners[Math.floor(nextRand() * corners.length)];
+  const robotStart = { row: startPick.row, col: startPick.col };
+
+  let starPosition = { row: rows - 1 - robotStart.row, col: cols - 1 - robotStart.col };
+  if (difficulty === 'easy') {
+    // Keep path short & fun on Easy
+    starPosition = {
+      row: Math.floor(nextRand() * rows),
+      col: Math.floor(nextRand() * cols),
+    };
+    if (starPosition.row === robotStart.row && starPosition.col === robotStart.col) {
+      starPosition = { row: rows - 1, col: cols - 1 };
+    }
+  }
+
+  const obstacles: Array<{ row: number; col: number }> = [];
+  for (let attempt = 0; attempt < 25 && obstacles.length < maxObstacles; attempt++) {
+    const cand = {
+      row: Math.floor(nextRand() * rows),
+      col: Math.floor(nextRand() * cols),
+    };
+    const isStartOrStar =
+      (cand.row === robotStart.row && cand.col === robotStart.col) ||
+      (cand.row === starPosition.row && cand.col === starPosition.col);
+    const exists = obstacles.some((o) => o.row === cand.row && o.col === cand.col);
+    if (!isStartOrStar && !exists) {
+      const candidateList = [...obstacles, cand];
+      if (isReachable(rows, cols, robotStart, starPosition, candidateList)) {
+        obstacles.push(cand);
+      }
+    }
+  }
+
+  return {
+    id: safeNum,
+    goal: `Endless Coding Level ${safeNum}! Reach the ⭐`,
+    hint:
+      difficulty === 'easy'
+        ? 'Use MOVE and TURN to walk straight to the star!'
+        : 'Plan your turns carefully to navigate around any brick walls 🧱.',
+    blocks: ['MOVE', 'TURN RIGHT', 'TURN LEFT'],
+    gridSize: { rows, cols },
+    robotStart,
+    startDir: startPick.dir,
+    starPosition,
+    obstacles,
+  };
+}
+
 const CodeBlocksGame: React.FC = () => {
-  const [currentLevel, setCurrentLevel] = useState(0);
+  const [levelNumber, setLevelNumber] = useState(1);
+  const [difficulty, setDifficulty] = useState<Difficulty>(() => getDifficulty());
+  const [level, setLevel] = useState<CodeLevel>(() => buildLevel(1, getDifficulty()));
   const [score, setScore] = useState(0);
-  const [program, setProgram] = useState<string[]>([]);
-  const [robotPos, setRobotPos] = useState({ row: 0, col: 0 });
-  const [robotDir, setRobotDir] = useState(0); // 0=right, 1=down, 2=left, 3=up
+  const [program, setProgram] = useState<BlockType[]>([]);
+  const [robotPos, setRobotPos] = useState(level.robotStart);
+  const [robotDir, setRobotDir] = useState(level.startDir);
   const [isRunning, setIsRunning] = useState(false);
+  const [statusMsg, setStatusMsg] = useState<{ text: string; ok: boolean } | null>(null);
+  const [levelWon, setLevelWon] = useState(false);
   const [showReward, setShowReward] = useState(false);
   const [showGuide, setShowGuide] = useState(true);
+  const cancelledRef = useRef(false);
+
+  const { timeLimitReached, recordAnswer, recordLevelComplete, grantExtraTime } =
+    useGameSession('code', 'Junior Robot Coder');
+
+  const applyLevel = useCallback((lvlNum: number, diff: Difficulty) => {
+    const safeNum = Math.max(1, lvlNum);
+    const built = buildLevel(safeNum, diff);
+    setLevelNumber(safeNum);
+    setLevel(built);
+    setRobotPos(built.robotStart);
+    setRobotDir(built.startDir);
+    setProgram([]);
+    setStatusMsg(null);
+    setLevelWon(false);
+  }, []);
 
   useFocusEffect(
     useCallback(() => {
+      const latest = getDifficulty();
+      setDifficulty(latest);
       return () => {
+        cancelledRef.current = true;
         cleanupAudio();
       };
     }, [])
   );
 
   useEffect(() => {
-    loadProgress();
-    resetLevel();
-    startBackgroundMusic(); // Start intense background music
-    
+    cancelledRef.current = false;
+    (async () => {
+      const diff = getDifficulty();
+      setDifficulty(diff);
+      const progress = await getGameProgress('code');
+      if (cancelledRef.current) return;
+      if (progress) {
+        setScore(progress.score);
+        applyLevel(Math.max(1, progress.level), diff);
+      } else {
+        applyLevel(1, diff);
+      }
+    })();
+    startBackgroundMusic();
     return () => {
-      stopBackgroundMusic(); // Stop music when leaving game
+      cancelledRef.current = true;
+      stopBackgroundMusic();
     };
-  }, [currentLevel]);
+  }, [applyLevel]);
 
-  const loadProgress = async () => {
-    const progress = await getGameProgress('code');
-    if (progress) {
-      setCurrentLevel(progress.level - 1);
-      setScore(progress.score);
-    }
+  const resetAll = () => {
+    setRobotPos(level.robotStart);
+    setRobotDir(level.startDir);
+    setProgram([]);
+    setStatusMsg(null);
+    setLevelWon(false);
   };
 
-  const resetLevel = () => {
-    const level = levels[currentLevel];
-    if (level) {
-      setRobotPos(level.robotStart);
-      setRobotDir(0);
-      setProgram([]);
-    }
-  };
-
-  const addBlock = (block: string) => {
+  const addBlock = (block: BlockType) => {
+    if (isRunning || program.length >= 24) return;
+    playSoundEffect('click');
+    setStatusMsg(null);
     setProgram((prev) => [...prev, block]);
   };
 
   const removeLastBlock = () => {
+    if (isRunning) return;
+    setStatusMsg(null);
     setProgram((prev) => (prev.length > 0 ? prev.slice(0, -1) : prev));
   };
 
   const runProgram = async () => {
-    if (program.length === 0) return;
+    if (program.length === 0 || isRunning) return;
     setIsRunning(true);
-    const level = levels[currentLevel];
+    setStatusMsg(null);
+    setLevelWon(false);
+
     let pos = { ...level.robotStart };
-    let dir = 0;
+    let dir = level.startDir;
+    setRobotPos({ ...pos });
+    setRobotDir(dir);
 
     for (const block of program) {
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      if (cancelledRef.current) return;
 
       if (block === 'MOVE') {
         if (dir === 0) pos.col++;
@@ -114,23 +334,39 @@ const CodeBlocksGame: React.FC = () => {
         else if (dir === 2) pos.col--;
         else if (dir === 3) pos.row--;
 
-        if (
+        const outOfBounds =
           pos.row < 0 ||
           pos.row >= level.gridSize.rows ||
           pos.col < 0 ||
-          pos.col >= level.gridSize.cols
-        ) {
+          pos.col >= level.gridSize.cols;
+        const hitWall = level.obstacles.some(
+          (obs) => obs.row === pos.row && obs.col === pos.col
+        );
+
+        if (outOfBounds || hitWall) {
+          recordAnswer(false);
           await playLoseMusic();
           setIsRunning(false);
-          resetLevel();
-          Alert.alert('Out of bounds', 'The robot left the grid. Try a shorter path or use TURN.');
+          setStatusMsg({
+            text: hitWall
+              ? 'Bonk! The robot bumped into a brick wall 🧱. Edit your blocks and try again!'
+              : 'Oops! The robot stepped off the grid. Try turning earlier!',
+            ok: false,
+          });
+          setRobotPos(level.robotStart);
+          setRobotDir(level.startDir);
           return;
         }
-
         setRobotPos({ ...pos });
-      } else if (block === 'TURN') {
+        playSoundEffect('click');
+      } else if (block === 'TURN RIGHT') {
         dir = (dir + 1) % 4;
         setRobotDir(dir);
+        playSoundEffect('click');
+      } else if (block === 'TURN LEFT') {
+        dir = (dir + 3) % 4;
+        setRobotDir(dir);
+        playSoundEffect('click');
       }
     }
 
@@ -138,88 +374,96 @@ const CodeBlocksGame: React.FC = () => {
       pos.row === level.starPosition.row && pos.col === level.starPosition.col;
 
     if (reachedStar) {
+      recordAnswer(true);
       await playWinMusic();
       const newScore = score + 50;
+      const nextLevelNumber = levelNumber + 1; // Truly infinite leveling!
       setScore(newScore);
-      const newLevelIndex = currentLevel + 1;
-      const newLevel = newLevelIndex + 1;
 
       await updateGameProgress('code', {
-        level: newLevel,
+        level: nextLevelNumber,
         score: newScore,
         stars: 3,
+        completed: 1,
       });
+      await recordLevelComplete(nextLevelNumber);
 
       setIsRunning(false);
-
-      if (currentLevel >= levels.length - 1) {
+      setLevelWon(true);
+      setStatusMsg({
+        text: `🎉 Level ${levelNumber} Complete! Ready for Level ${nextLevelNumber}?`,
+        ok: true,
+      });
+      if (levelNumber % 3 === 0) {
         setShowReward(true);
-      } else {
-        Alert.alert(
-          'Level complete! 🎉',
-          'Tap "Next level" to continue.',
-          [{ text: 'Next level', onPress: () => setCurrentLevel(newLevelIndex) }]
-        );
       }
       return;
     }
 
+    recordAnswer(false);
     await playLoseMusic();
     playSoundEffect('wrong');
     setIsRunning(false);
-    resetLevel();
-    Alert.alert(
-      'Not at the star yet',
-      'Change your blocks and try again. Use Remove Last to undo.'
-    );
+    setStatusMsg({
+      text: 'Almost there! The robot stopped short of the ⭐. Adjust blocks and Run again.',
+      ok: false,
+    });
+    setRobotPos(level.robotStart);
+    setRobotDir(level.startDir);
   };
 
-  const level = levels[currentLevel];
-  if (!level) {
-    return (
-      <SafeAreaView style={styles.container}>
-        <Text style={styles.congratsText}>🎉 All Levels Complete! 🎉</Text>
-      </SafeAreaView>
-    );
-  }
-
-  const robotIcon = ['→', '↓', '←', '↑'][robotDir];
+  const robotArrow = ['➡️', '⬇️', '⬅️', '⬆️'][robotDir];
 
   return (
-    <SafeAreaView style={styles.container}>
+    <SafeAreaView edges={['bottom', 'left', 'right']} style={styles.container}>
       <View style={styles.header}>
         <Text style={styles.headerText}>
-          Level {currentLevel + 1} of {levels.length} | Score: {score}
+          Level {levelNumber} | Score: {score} | {getDifficultyLabel(difficulty)}
         </Text>
-      </View>
-
-      <View style={styles.objectiveBox}>
-        <Text style={styles.objectiveTitle}>🎯 Your goal</Text>
-        <Text style={styles.objectiveText}>
-          Build a program with the blocks below so the robot reaches the star ⭐. Tap blocks to add them to "Your program", then tap <Text style={styles.objectiveBold}>Run</Text>.
-        </Text>
-        <Text style={styles.levelHint}>{level.hint}</Text>
+        <TouchableOpacity
+          style={styles.helpBtn}
+          onPress={() => setShowGuide(true)}
+          accessibilityRole="button"
+          accessibilityLabel="How to play Code Blocks"
+        >
+          <Text style={styles.helpBtnText}>?</Text>
+        </TouchableOpacity>
       </View>
 
       <ScrollView style={styles.scrollView} contentContainerStyle={styles.scrollContent}>
-        <View style={styles.gameContainer}>
-          <Text style={styles.goal}>{level.goal}</Text>
+        <View style={styles.objectiveBox}>
+          <Text style={styles.objectiveTitle}>{level.goal}</Text>
+          <Text style={styles.levelHint}>💡 Hint: {level.hint}</Text>
+        </View>
 
+        <View style={styles.gameContainer}>
           <View style={styles.grid}>
             {Array.from({ length: level.gridSize.rows }).map((_, row) => (
               <View key={row} style={styles.gridRow}>
-                {Array.from({ length: level.gridSize.cols }).map((_, col) => {
+                {Array.from({ length: level.gridSize.cols }).map((__, col) => {
                   const isRobot = robotPos.row === row && robotPos.col === col;
                   const isStar =
-                    level.starPosition.row === row &&
-                    level.starPosition.col === col;
+                    level.starPosition.row === row && level.starPosition.col === col;
+                  const isObstacle = level.obstacles.some(
+                    (obs) => obs.row === row && obs.col === col
+                  );
 
                   return (
-                    <View key={col} style={styles.gridCell}>
-                      {isRobot && (
-                        <Text style={styles.robotIcon}>🤖{robotIcon}</Text>
-                      )}
-                      {isStar && <Text style={styles.starIcon}>⭐</Text>}
+                    <View
+                      key={col}
+                      style={[
+                        styles.gridCell,
+                        isObstacle && styles.obstacleCell,
+                        isStar && styles.starCell,
+                      ]}
+                    >
+                      {isRobot ? (
+                        <Text style={styles.robotIcon}>🤖{robotArrow}</Text>
+                      ) : isStar ? (
+                        <Text style={styles.starIcon}>⭐</Text>
+                      ) : isObstacle ? (
+                        <Text style={styles.obstacleIcon}>🧱</Text>
+                      ) : null}
                     </View>
                   );
                 })}
@@ -227,8 +471,25 @@ const CodeBlocksGame: React.FC = () => {
             ))}
           </View>
 
+          {statusMsg ? (
+            <View style={[styles.statusBox, statusMsg.ok ? styles.statusOk : styles.statusBad]}>
+              <Text style={styles.statusText}>{statusMsg.text}</Text>
+              {levelWon ? (
+                <TouchableOpacity
+                  style={styles.nextLevelBtn}
+                  onPress={() => applyLevel(levelNumber + 1, getDifficulty())}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.nextLevelBtnText}>
+                    Next Level (Level {levelNumber + 1}) →
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
+          ) : null}
+
           <View style={styles.blocksSection}>
-            <Text style={styles.sectionTitle}>Available Blocks:</Text>
+            <Text style={styles.sectionTitle}>Tap Blocks to Add:</Text>
             <View style={styles.blocksContainer}>
               {level.blocks.map((block) => (
                 <TouchableOpacity
@@ -236,50 +497,60 @@ const CodeBlocksGame: React.FC = () => {
                   style={styles.blockButton}
                   onPress={() => addBlock(block)}
                   disabled={isRunning}
+                  accessibilityRole="button"
                 >
-                  <Text style={styles.blockText}>{block}</Text>
+                  <Text style={styles.blockText}>+ {block}</Text>
                 </TouchableOpacity>
               ))}
             </View>
           </View>
 
           <View style={styles.programSection}>
-            <Text style={styles.sectionTitle}>Your Program:</Text>
+            <Text style={styles.sectionTitle}>Your Program ({program.length}/24):</Text>
             <View style={styles.programContainer}>
               {program.length === 0 ? (
-                <Text style={styles.emptyText}>Add blocks to build your program</Text>
+                <Text style={styles.emptyText}>Tap blocks above to build your code!</Text>
               ) : (
-                program.map((block, index) => (
-                  <View key={index} style={styles.programBlock}>
-                    <Text style={styles.programBlockText}>
-                      {index + 1}. {block}
-                    </Text>
-                  </View>
-                ))
+                <View style={styles.programWrap}>
+                  {program.map((block, index) => (
+                    <View key={index} style={styles.programBlock}>
+                      <Text style={styles.programBlockText}>
+                        {index + 1}. {block}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
               )}
             </View>
           </View>
 
           <View style={styles.controls}>
             <TouchableOpacity
-              style={styles.removeButton}
+              style={[styles.removeButton, (isRunning || program.length === 0) && styles.btnDim]}
               onPress={removeLastBlock}
               disabled={isRunning || program.length === 0}
+              accessibilityRole="button"
             >
-              <Text style={styles.removeButtonText}>❌ Remove Last</Text>
+              <Text style={styles.controlText}>↩ Undo</Text>
             </TouchableOpacity>
 
             <TouchableOpacity
-              style={styles.runButton}
+              style={[styles.runButton, (isRunning || program.length === 0) && styles.btnDim]}
               onPress={runProgram}
               disabled={isRunning || program.length === 0}
+              accessibilityRole="button"
             >
-              <Text style={styles.runButtonText}>▶️ Run</Text>
+              <Text style={styles.controlText}>{isRunning ? 'Running...' : '▶️ Run Code'}</Text>
             </TouchableOpacity>
           </View>
 
-          <TouchableOpacity style={styles.resetButton} onPress={resetLevel}>
-            <Text style={styles.resetButtonText}>🔄 Reset</Text>
+          <TouchableOpacity
+            style={styles.resetButton}
+            onPress={resetAll}
+            disabled={isRunning}
+            accessibilityRole="button"
+          >
+            <Text style={styles.resetButtonText}>🔄 Clear & Reset</Text>
           </TouchableOpacity>
         </View>
       </ScrollView>
@@ -291,22 +562,22 @@ const CodeBlocksGame: React.FC = () => {
         onClose={() => setShowReward(false)}
       />
 
+      <ScreenTimeGate visible={timeLimitReached} onGrantExtraTime={grantExtraTime} />
+
       <GameGuide
         visible={showGuide}
         onClose={() => setShowGuide(false)}
         title="Code Blocks"
         icon="🤖"
         steps={[
-          { emoji: '🎯', text: 'Goal: get the robot 🤖 to the star ⭐ by building a program' },
-          { emoji: '📦', text: 'Tap a block (MOVE or TURN) to add it to "Your program"' },
-          { emoji: '▶️', text: 'Tap Run to run your program. The robot will move step by step' },
-          { emoji: '↩️', text: 'Wrong move? Tap "Remove Last" to remove the last block' },
-          { emoji: '🔄', text: 'Tap Reset to start the level over' },
+          { emoji: '🎯', text: 'Guide the robot 🤖 to the star ⭐ while avoiding brick walls 🧱.' },
+          { emoji: '📦', text: 'Tap MOVE, TURN RIGHT, or TURN LEFT to add code blocks.' },
+          { emoji: '▶️', text: 'Tap Run Code to watch your robot execute every command!' },
+          { emoji: '♾️', text: 'Infinite levels! After Level 6, brand-new solvable puzzles keep generating forever!' },
         ]}
         tips={[
-          'MOVE = robot moves one step in the direction it is facing (→ ↓ ← ↑)',
-          'TURN = robot turns right (→ then ↓ then ← then ↑)',
-          'Add enough MOVE blocks to reach the star!',
+          'Easy mode uses simple 3×3 grids with minimal walls for younger learners.',
+          'Check the arrow next to 🤖 to see which direction it faces.',
         ]}
       />
     </SafeAreaView>
@@ -314,186 +585,107 @@ const CodeBlocksGame: React.FC = () => {
 };
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#1E1E1E',
-  },
+  container: { flex: 1, backgroundColor: '#161C24' },
   header: {
-    backgroundColor: '#00BCD4',
-    padding: 15,
+    backgroundColor: '#006978',
+    padding: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
   },
-  headerText: {
-    color: '#fff',
-    fontSize: 16,
-    fontWeight: 'bold',
-    textAlign: 'center',
+  headerText: { color: '#FFFFFF', fontSize: 14, fontWeight: 'bold', flex: 1, textAlign: 'center' },
+  helpBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: 'rgba(255,255,255,0.22)',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
+  helpBtnText: { color: '#FFFFFF', fontWeight: 'bold', fontSize: 15 },
+  scrollView: { flex: 1 },
+  scrollContent: { paddingBottom: 30 },
   objectiveBox: {
-    backgroundColor: '#37474F',
+    backgroundColor: '#263238',
     marginHorizontal: 16,
     marginTop: 12,
-    marginBottom: 8,
     padding: 14,
-    borderRadius: 12,
+    borderRadius: 14,
     borderWidth: 2,
-    borderColor: '#455A64',
+    borderColor: '#37474F',
   },
-  objectiveTitle: {
-    fontSize: 17,
-    fontWeight: 'bold',
-    color: '#fff',
-    marginBottom: 6,
-  },
-  objectiveText: {
-    fontSize: 14,
-    color: '#ECEFF1',
-    lineHeight: 22,
-  },
-  objectiveBold: {
-    fontWeight: 'bold',
-    color: '#81C784',
-  },
-  levelHint: {
-    fontSize: 13,
-    color: '#B0BEC5',
-    marginTop: 10,
-    fontStyle: 'italic',
-  },
-  scrollView: {
-    flex: 1,
-  },
-  scrollContent: {
-    paddingBottom: 24,
-  },
-  gameContainer: {
-    padding: 20,
-  },
-  goal: {
-    fontSize: 20,
-    fontWeight: 'bold',
-    color: '#fff',
-    textAlign: 'center',
-    marginBottom: 20,
-  },
+  objectiveTitle: { fontSize: 17, fontWeight: 'bold', color: '#FFFFFF', marginBottom: 4 },
+  levelHint: { fontSize: 13, color: '#CFD8DC', lineHeight: 20 },
+  gameContainer: { padding: 16, maxWidth: 500, width: '100%', alignSelf: 'center' },
   grid: {
-    backgroundColor: '#2E2E2E',
+    backgroundColor: '#212B36',
     padding: 10,
-    borderRadius: 15,
-    marginBottom: 20,
-  },
-  gridRow: {
-    flexDirection: 'row',
-  },
-  gridCell: {
-    width: 80,
-    height: 80,
-    borderWidth: 1,
-    borderColor: '#444',
-    justifyContent: 'center',
+    borderRadius: 16,
+    marginBottom: 16,
     alignItems: 'center',
   },
-  robotIcon: {
-    fontSize: 24,
-  },
-  starIcon: {
-    fontSize: 40,
-  },
-  blocksSection: {
-    marginBottom: 20,
-  },
-  sectionTitle: {
-    fontSize: 18,
-    fontWeight: 'bold',
-    color: '#fff',
-    marginBottom: 10,
-  },
-  blocksContainer: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-  },
-  blockButton: {
-    backgroundColor: '#4CAF50',
-    padding: 15,
-    borderRadius: 10,
-    margin: 5,
-  },
-  blockText: {
-    color: '#fff',
-    fontSize: 16,
-    fontWeight: 'bold',
-  },
-  programSection: {
-    marginBottom: 20,
-  },
-  programContainer: {
-    backgroundColor: '#2E2E2E',
-    padding: 15,
-    borderRadius: 10,
-    minHeight: 100,
-  },
-  emptyText: {
-    color: '#999',
-    fontSize: 14,
-    textAlign: 'center',
-  },
-  programBlock: {
-    backgroundColor: '#00BCD4',
-    padding: 10,
+  gridRow: { flexDirection: 'row' },
+  gridCell: {
+    width: 68,
+    height: 68,
+    borderWidth: 1,
+    borderColor: '#455A64',
+    justifyContent: 'center',
+    alignItems: 'center',
+    backgroundColor: '#2C3846',
+    margin: 2,
     borderRadius: 8,
-    marginBottom: 5,
   },
-  programBlockText: {
-    color: '#fff',
-    fontSize: 16,
-  },
-  controls: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    marginBottom: 10,
-  },
-  removeButton: {
-    backgroundColor: '#FF5722',
-    padding: 15,
+  obstacleCell: { backgroundColor: '#4E342E', borderColor: '#8D6E63' },
+  starCell: { backgroundColor: '#3E3A1F', borderColor: COLORS.gold },
+  robotIcon: { fontSize: 22 },
+  starIcon: { fontSize: 32 },
+  obstacleIcon: { fontSize: 28 },
+  statusBox: { padding: 14, borderRadius: 14, marginBottom: 16 },
+  statusOk: { backgroundColor: '#1B5E20' },
+  statusBad: { backgroundColor: '#7F1D1D' },
+  statusText: { color: '#FFFFFF', fontSize: 14, fontWeight: '700', textAlign: 'center', lineHeight: 20 },
+  nextLevelBtn: {
+    marginTop: 12,
+    backgroundColor: COLORS.gold,
+    paddingVertical: 11,
+    paddingHorizontal: 18,
     borderRadius: 10,
-    flex: 1,
-    marginRight: 10,
+    alignSelf: 'center',
   },
-  removeButtonText: {
-    color: '#fff',
-    fontSize: 16,
-    fontWeight: 'bold',
-    textAlign: 'center',
-  },
-  runButton: {
-    backgroundColor: '#4CAF50',
-    padding: 15,
+  nextLevelBtnText: { color: COLORS.primaryDark, fontWeight: 'bold', fontSize: 15 },
+  blocksSection: { marginBottom: 14 },
+  sectionTitle: { fontSize: 16, fontWeight: 'bold', color: '#FFFFFF', marginBottom: 8 },
+  blocksContainer: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  blockButton: {
+    backgroundColor: COLORS.primaryDark,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
     borderRadius: 10,
-    flex: 1,
+    borderWidth: 1,
+    borderColor: COLORS.primaryBorder,
   },
-  runButtonText: {
-    color: '#fff',
-    fontSize: 18,
-    fontWeight: 'bold',
-    textAlign: 'center',
+  blockText: { color: '#FFFFFF', fontSize: 15, fontWeight: 'bold' },
+  programSection: { marginBottom: 16 },
+  programContainer: {
+    backgroundColor: '#212B36',
+    padding: 12,
+    borderRadius: 12,
+    minHeight: 74,
+    borderWidth: 1,
+    borderColor: '#37474F',
   },
-  resetButton: {
-    backgroundColor: '#999',
-    padding: 15,
-    borderRadius: 10,
-  },
-  resetButtonText: {
-    color: '#fff',
-    fontSize: 16,
-    textAlign: 'center',
-  },
-  congratsText: {
-    fontSize: 28,
-    fontWeight: 'bold',
-    color: '#4CAF50',
-    textAlign: 'center',
-    marginTop: 50,
-  },
+  emptyText: { color: '#B0BEC5', fontSize: 14, textAlign: 'center', marginTop: 14 },
+  programWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  programBlock: { backgroundColor: '#006978', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 },
+  programBlockText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700' },
+  controls: { flexDirection: 'row', gap: 10, marginBottom: 10 },
+  removeButton: { backgroundColor: COLORS.orangeDark, padding: 15, borderRadius: 12, flex: 1 },
+  runButton: { backgroundColor: COLORS.primaryDark, padding: 15, borderRadius: 12, flex: 1.4 },
+  btnDim: { opacity: 0.5 },
+  controlText: { color: '#FFFFFF', fontSize: 16, fontWeight: 'bold', textAlign: 'center' },
+  resetButton: { backgroundColor: '#455A64', padding: 13, borderRadius: 12 },
+  resetButtonText: { color: '#FFFFFF', fontSize: 15, fontWeight: 'bold', textAlign: 'center' },
 });
 
 export default CodeBlocksGame;
-
